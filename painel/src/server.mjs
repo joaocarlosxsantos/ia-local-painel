@@ -73,6 +73,21 @@ async function readJsonBody(req, maxBytes = 4096) {
   }
 }
 
+function isControlledBackend(backend, consoleState) {
+  if (!backend || !consoleState?.available) return false;
+  if (backend.backendType === 'llama-server') {
+    return (
+      consoleState.rootKind === 'llama-server' &&
+      consoleState.descendantPids instanceof Set &&
+      consoleState.descendantPids.has(backend.pid)
+    );
+  }
+  if (backend.backendType === 'ollama') {
+    return consoleState.rootKind === 'ollama';
+  }
+  return false;
+}
+
 /**
  * Cria a aplicação do painel (servidor HTTP + polling + histórico + controle).
  * @param {object} [options]
@@ -243,23 +258,8 @@ export async function createMonitorApp(options = {}) {
         const anyOnline = latestSnapshot.backends.some((b) => b.online);
         const consoleState = controller.getCachedConsoleState();
 
-        const isControlledBackend = (b) => {
-          if (!consoleState.available) return false;
-          if (b.backendType === 'llama-server') {
-            return (
-              consoleState.rootKind === 'llama-server' &&
-              consoleState.descendantPids instanceof Set &&
-              consoleState.descendantPids.has(b.pid)
-            );
-          }
-          if (b.backendType === 'ollama') {
-            return consoleState.rootKind === 'ollama';
-          }
-          return false;
-        };
-
         const backendsWithTerminal = latestSnapshot.backends.map(({ pid, ...b }) =>
-          isControlledBackend({ ...b, pid })
+          isControlledBackend({ ...b, pid }, consoleState)
             ? {
                 ...b,
                 canToggleTerminal: true,
@@ -369,12 +369,9 @@ export async function createMonitorApp(options = {}) {
               const targetId = payload.id.trim();
               const consoleState = controller.getCachedConsoleState();
               const targetBackend = latestSnapshot.backends.find(
-                (b) =>
-                  b.instanceKey === targetId &&
-                  (b.backendType === 'llama-server' ||
-                    (b.backendType === 'ollama' && consoleState.rootKind === 'ollama'))
+                (b) => b.instanceKey === targetId
               );
-              if (!targetBackend) {
+              if (!targetBackend || !isControlledBackend(targetBackend, consoleState)) {
                 res.writeHead(404, {
                   'Content-Type': 'application/json; charset=utf-8',
                   'X-Content-Type-Options': 'nosniff'
@@ -394,7 +391,18 @@ export async function createMonitorApp(options = {}) {
             return;
           }
 
-          const result = await controller.stopServer();
+          const consoleState = controller.getCachedConsoleState();
+          const controlledPorts = latestSnapshot.backends
+            .filter(
+              (b) =>
+                b.online &&
+                b.backendType === 'llama-server' &&
+                Number.isInteger(b.port) &&
+                b.port > 0 &&
+                isControlledBackend(b, consoleState)
+            )
+            .map((b) => b.port);
+          const result = await controller.stopServer({ ports: controlledPorts });
           await pollOnce();
           res.writeHead(200, {
             'Content-Type': 'application/json; charset=utf-8',

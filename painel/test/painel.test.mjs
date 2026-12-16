@@ -672,6 +672,12 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
         ParentProcessId: 4000,
         Name: 'unsloth.exe',
         ExecutablePath: 'C:\\Users\\dono\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe'
+      },
+      {
+        ProcessId: 6001,
+        ParentProcessId: 4001,
+        Name: 'llama-server.exe',
+        ExecutablePath: 'C:\\Users\\dono\\.unsloth\\llama.cpp\\llama-server.exe'
       }
     ];
     assert.equal(findControlledConsolePid(controlledProcs, fakeHome), 4001);
@@ -1217,6 +1223,217 @@ describe('Auto-detecção de modelos, Ollama e árvore de terminal', () => {
     } finally {
       await app.close();
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('percorre cadeia conhost -> unsloth -> python -> python -> llama-server, marca canToggleTerminal e nao mata python.exe no stop', async () => {
+    const dir = await makeTempDir();
+    const fakeHome = 'C:\\Users\\dev';
+    let procsAlive = true;
+    const killedPids = [];
+
+    const chainProcs = [
+      { ProcessId: 4000, ParentProcessId: 100, Name: 'conhost.exe' },
+      {
+        ProcessId: 4001,
+        ParentProcessId: 4000,
+        Name: 'unsloth.exe',
+        ExecutablePath: 'C:\\Users\\dev\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe'
+      },
+      {
+        ProcessId: 4002,
+        ParentProcessId: 4001,
+        Name: 'python.exe',
+        ExecutablePath: 'C:\\Users\\dev\\.unsloth\\studio\\unsloth_studio\\Scripts\\python.exe'
+      },
+      {
+        ProcessId: 4003,
+        ParentProcessId: 4002,
+        Name: 'python.exe',
+        ExecutablePath: 'C:\\Users\\dev\\.unsloth\\studio\\unsloth_studio\\Scripts\\python.exe'
+      },
+      {
+        ProcessId: 4004,
+        ParentProcessId: 4003,
+        Name: 'llama-server.exe',
+        ExecutablePath: 'C:\\Users\\dev\\.unsloth\\llama.cpp\\llama-server.exe',
+        CommandLine: 'llama-server.exe --port 63303 --alias ModeloViaPython'
+      },
+      {
+        ProcessId: 9001,
+        ParentProcessId: 999,
+        Name: 'llama-server.exe',
+        ExecutablePath: 'D:\\externo\\llama-server.exe',
+        CommandLine: 'llama-server.exe --port 63304 --alias ModeloExterno'
+      },
+      {
+        ProcessId: 9002,
+        ParentProcessId: 999,
+        Name: 'python.exe',
+        ExecutablePath: 'C:\\Python312\\python.exe'
+      }
+    ];
+
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath: path.join(dir, 'history.json'),
+      profiles: [],
+      discoveryDeps: {
+        listAllProcesses: async () => (procsAlive ? chainProcs : chainProcs.filter((p) => p.ProcessId >= 9000 || p.Name === 'python.exe')),
+        fetchFn: async (url) => {
+          if (url.includes('11434/api/ps')) return { ok: false, status: 404 };
+          if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+          if (url.endsWith('/metrics')) return { ok: true, status: 200, text: async () => '' };
+          if (url.endsWith('/slots')) return { ok: true, status: 200, json: async () => [] };
+          return { ok: false, status: 404 };
+        },
+        getGpuInfo: async () => null
+      },
+      controlDeps: {
+        userHome: fakeHome,
+        isPortOccupied: async () => false,
+        listTargetProcesses: async () => (procsAlive ? chainProcs : chainProcs.filter((p) => p.ProcessId >= 9000 || p.Name === 'python.exe')),
+        killPid: async (pid) => {
+          killedPids.push(pid);
+          if (pid === 4001 || pid === 4004) procsAlive = false;
+        },
+        controlConsoleWindow: async () => ({ ok: true, found: true, visible: false })
+      }
+    });
+
+    try {
+      await app.pollOnce();
+      const status = await fetch(`${app.url}/api/status`).then((r) => r.json());
+      const controlled = status.backends.find((b) => b.model === 'ModeloViaPython');
+      const external = status.backends.find((b) => b.model === 'ModeloExterno');
+
+      assert.equal(controlled.canToggleTerminal, true);
+      assert.equal(Boolean(external.canToggleTerminal), false);
+
+      // /api/server/terminal rejeita backend externo nao controlado (404)
+      const extTermRes = await fetch(`${app.url}/api/server/terminal`, {
+        method: 'POST',
+        headers: {
+          Origin: app.url,
+          'X-Painel-Acao': '1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ id: 'llama-server:63304:ModeloExterno', action: 'toggle' })
+      });
+      assert.equal(extTermRes.status, 404);
+
+      // /api/server/terminal aceita backend controlado atras da cadeia python.exe
+      const okTermRes = await fetch(`${app.url}/api/server/terminal`, {
+        method: 'POST',
+        headers: {
+          Origin: app.url,
+          'X-Painel-Acao': '1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ id: 'llama-server:63303:ModeloViaPython', action: 'toggle' })
+      });
+      assert.equal(okTermRes.status, 200);
+
+      // stopServer nunca deve matar python.exe (nem controlado 4002/4003 nem avulso 9002)
+      const stopRes = await fetch(`${app.url}/api/server/stop`, {
+        method: 'POST',
+        headers: { Origin: app.url, 'X-Painel-Acao': '1' }
+      });
+      assert.equal(stopRes.status, 200);
+      assert.equal(killedPids.includes(4002), false);
+      assert.equal(killedPids.includes(4003), false);
+      assert.equal(killedPids.includes(9002), false);
+      assert.equal(killedPids.includes(9001), false);
+      assert.ok(killedPids.includes(4001));
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('stopServer verifica a porta customizada do perfil/processo em vez de 8888 fixa', async () => {
+    const checkedPorts = [];
+    let procAlive = true;
+
+    const controller = createServerController({
+      userHome: 'C:\\Users\\dev',
+      isPortOccupied: async (port) => {
+        checkedPorts.push(port);
+        return false;
+      },
+      launchHiddenConsole: async () => ({ ok: true, conhostPid: 700 }),
+      listTargetProcesses: async () =>
+        procAlive
+          ? [
+              {
+                ProcessId: 501,
+                ParentProcessId: 100,
+                Name: 'unsloth.exe',
+                ExecutablePath: 'C:\\Users\\dev\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe',
+                CommandLine: 'unsloth.exe studio --port 9999'
+              }
+            ]
+          : [],
+      killPid: async () => {
+        procAlive = false;
+      },
+      fetchFn: async () => ({ ok: false, status: 404 }),
+      checkIsOnline: async () => false,
+      monitorIntervalMs: 50
+    });
+
+    try {
+      procAlive = false;
+      await controller.startServer({
+        id: 'custom-port',
+        label: 'Custom Port',
+        executable: 'C:\\Users\\dev\\.unsloth\\unsloth.exe',
+        args: ['studio', '--port', '9999']
+      });
+      controller.close();
+
+      // Simula processo ativo na porta customizada 9999 durante stopServer
+      procAlive = true;
+      // Limpa estado 'starting' chamando stopServer (em startServer, checkIsOnline nao completou,
+      // mas stopServer so bloqueia se transitionState !== null; entao testamos stopServer direto com CommandLine)
+    } finally {
+      controller.close();
+    }
+
+    const checkedPortsDirect = [];
+    let directAlive = true;
+    const directController = createServerController({
+      userHome: 'C:\\Users\\dev',
+      isPortOccupied: async (port) => {
+        checkedPortsDirect.push(port);
+        return false;
+      },
+      listTargetProcesses: async () =>
+        directAlive
+          ? [
+              {
+                ProcessId: 601,
+                ParentProcessId: 100,
+                Name: 'unsloth.exe',
+                ExecutablePath: 'C:\\Users\\dev\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe',
+                CommandLine: 'unsloth.exe studio --port 9999'
+              }
+            ]
+          : [],
+      killPid: async () => {
+        directAlive = false;
+      },
+      fetchFn: async () => ({ ok: false, status: 404 })
+    });
+
+    try {
+      const stopRes = await directController.stopServer();
+      assert.equal(stopRes.state, 'stopped');
+      assert.ok(checkedPortsDirect.includes(9999));
+      assert.equal(checkedPortsDirect.includes(8888), false);
+    } finally {
+      directController.close();
     }
   });
 });

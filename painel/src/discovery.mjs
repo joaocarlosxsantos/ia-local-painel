@@ -21,7 +21,7 @@ async function readFirstLineSecret(filePath) {
 export async function defaultListAllRelevantProcesses() {
   try {
     const psCmd =
-      "Get-CimInstance Win32_Process -Filter \"name='llama-server.exe' or name='unsloth.exe' or name='conhost.exe' or name='ollama.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
+      "Get-CimInstance Win32_Process -Filter \"name='llama-server.exe' or name='unsloth.exe' or name='conhost.exe' or name='ollama.exe' or name='python.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
     const { stdout } = await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psCmd],

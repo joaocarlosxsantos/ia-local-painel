@@ -45,6 +45,14 @@ export function extractPortFromArgs(args, defaultPort = UNSLOTH_PORT) {
   return defaultPort;
 }
 
+function extractPortFromCommandLine(commandLine) {
+  if (!commandLine || typeof commandLine !== 'string') return null;
+  const match = commandLine.match(/(?:^|\s)(?:-p|--port)(?:=|\s+)(\d{1,5})(?=\s|$)/i);
+  if (!match) return null;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : null;
+}
+
 /**
  * Seleciona apenas processos pertencentes ao servidor Unsloth/llama.cpp do usuário.
  * Nunca seleciona python.exe genérico, Ollama externo, node do painel ou shell pai.
@@ -170,7 +178,7 @@ export function findControlledConsolePid(processes, userHome = os.homedir()) {
 export async function defaultListTargetProcesses() {
   try {
     const psCmd =
-      "Get-CimInstance Win32_Process -Filter \"name='unsloth.exe' or name='llama-server.exe' or name='conhost.exe' or name='ollama.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
+      "Get-CimInstance Win32_Process -Filter \"name='unsloth.exe' or name='llama-server.exe' or name='conhost.exe' or name='ollama.exe' or name='python.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
     const { stdout } = await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psCmd],
@@ -290,6 +298,7 @@ export function createServerController(options = {}) {
 
   let transitionState = null; // 'starting' | 'stopping' | null
   let lastError = null;
+  let lastStartedPort = null;
   let startMonitorTimer = null;
   let cachedConsole = {
     pid: null,
@@ -349,7 +358,7 @@ export function createServerController(options = {}) {
     return true;
   }
 
-  async function stopServer() {
+  async function stopServer(stopOptions = {}) {
     if (transitionState) {
       const err = new Error('Já existe uma ação em andamento.');
       err.statusCode = 409;
@@ -367,6 +376,9 @@ export function createServerController(options = {}) {
       const initialProcs = await listProcesses();
       const { unslothPids, llamaPids } = selectProcessesToKill(initialProcs, userHome);
       const controlledTree = findControlledTreeInfo(initialProcs, userHome);
+      const procNameByPid = new Map(
+        (initialProcs || []).map((p) => [Number(p?.ProcessId), String(p?.Name || '').toLowerCase()])
+      );
 
       for (const pid of unslothPids) {
         try {
@@ -390,12 +402,16 @@ export function createServerController(options = {}) {
       }
 
       // Varredura de llama-server.exe órfãos sob .unsloth\llama.cpp\ ou árvore controlada
+      // Nunca inclui python.exe na lista de kill
       const remainingProcs = await listProcesses();
       const orphanSelection = selectProcessesToKill(remainingProcs, userHome);
       const remainingLlama = new Set([...llamaPids, ...orphanSelection.llamaPids]);
       if (controlledTree?.rootKind === 'llama-server') {
         for (const pid of controlledTree.descendantPids) {
-          remainingLlama.add(pid);
+          const name = procNameByPid.get(pid);
+          if (name === 'llama-server.exe' || name === 'unsloth.exe' || name === 'conhost.exe') {
+            remainingLlama.add(pid);
+          }
         }
       }
       for (const pid of remainingLlama) {
@@ -407,15 +423,43 @@ export function createServerController(options = {}) {
       }
 
       const hadManagedLlama = unslothPids.length > 0 || remainingLlama.size > 0;
+      const portsToCheck = new Set();
+      if (Array.isArray(stopOptions?.ports)) {
+        for (const p of stopOptions.ports) {
+          if (Number.isInteger(p) && p > 0 && p <= 65535) portsToCheck.add(p);
+        }
+      }
+      if (Number.isInteger(lastStartedPort) && lastStartedPort > 0 && lastStartedPort <= 65535) {
+        portsToCheck.add(lastStartedPort);
+      }
+      const trackedPids = new Set([...unslothPids, ...llamaPids, ...remainingLlama]);
+      for (const proc of initialProcs || []) {
+        const pid = Number(proc?.ProcessId);
+        if (!trackedPids.has(pid)) continue;
+        const cmdPort = extractPortFromCommandLine(proc?.CommandLine);
+        if (cmdPort) portsToCheck.add(cmdPort);
+      }
+      if (portsToCheck.size === 0 && hadManagedLlama) {
+        portsToCheck.add(UNSLOTH_PORT);
+      }
 
-      // Aguarda processos controlados sumirem e porta 8888 liberar (até 10s)
+      // Aguarda processos controlados sumirem e portas controladas liberarem (até 10s)
       const deadline = Date.now() + 10000;
       while (Date.now() < deadline) {
         const procs = await listProcesses();
         const sel = selectProcessesToKill(procs, userHome);
         const tree = findControlledTreeInfo(procs, userHome);
-        const portBusy = hadManagedLlama ? await isPortOccupied(UNSLOTH_PORT) : false;
+        let portBusy = false;
+        if (hadManagedLlama) {
+          for (const p of portsToCheck) {
+            if (await isPortOccupied(p)) {
+              portBusy = true;
+              break;
+            }
+          }
+        }
         if (sel.unslothPids.length === 0 && sel.llamaPids.length === 0 && !tree && !portBusy) {
+          lastStartedPort = null;
           transitionState = null;
           return { ok: true, state: 'stopped' };
         }
@@ -579,6 +623,7 @@ export function createServerController(options = {}) {
 
     try {
       await launchHiddenConsole(profile);
+      lastStartedPort = targetPort;
 
       // Monitora em background até ficar online, morrer precocemente ou expirar o prazo
       const startedAt = Date.now();
