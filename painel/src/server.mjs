@@ -85,8 +85,22 @@ export async function createMonitorApp(options = {}) {
   const configPath = options.configPath || DEFAULT_CONFIG_PATH;
   const discoveryDeps = options.discoveryDeps || {};
   const controlDeps = options.controlDeps || {};
+  const profilesRefreshMs = options.profilesRefreshMs ?? 15000;
+  const profileOptions = options.profileOptions;
 
-  const profiles = options.profiles || (await loadProfiles(configPath));
+  let cachedProfiles = options.profiles || (await loadProfiles(configPath, profileOptions));
+  let lastProfilesLoadAt = Date.now();
+
+  async function getProfiles(force = false) {
+    if (options.profiles) return options.profiles;
+    const now = Date.now();
+    if (force || now - lastProfilesLoadAt >= profilesRefreshMs) {
+      cachedProfiles = await loadProfiles(configPath, profileOptions);
+      lastProfilesLoadAt = now;
+    }
+    return cachedProfiles;
+  }
+
   const history = new HistoryStore(historyPath);
   await history.load();
 
@@ -100,10 +114,11 @@ export async function createMonitorApp(options = {}) {
 
   const controller = createServerController({
     worktreePath: REPO_ROOT_PATH,
+    fetchFn: discoveryDeps.fetchFn,
     ...controlDeps,
     checkIsOnline: async () => {
       await pollOnce();
-      return latestSnapshot.backends.some((b) => b.backendType === 'llama-server' && b.online);
+      return latestSnapshot.backends.some((b) => b.online);
     }
   });
 
@@ -224,13 +239,27 @@ export async function createMonitorApp(options = {}) {
         }
 
         const historyData = history.query(period);
+        const activeProfiles = await getProfiles();
         const anyOnline = latestSnapshot.backends.some((b) => b.online);
-        const anyLlamaOnline = latestSnapshot.backends.some(
-          (b) => b.backendType === 'llama-server' && b.online
-        );
         const consoleState = controller.getCachedConsoleState();
-        const backendsWithTerminal = latestSnapshot.backends.map((b) =>
-          b.backendType === 'llama-server' && consoleState.available
+
+        const isControlledBackend = (b) => {
+          if (!consoleState.available) return false;
+          if (b.backendType === 'llama-server') {
+            return (
+              consoleState.rootKind === 'llama-server' &&
+              consoleState.descendantPids instanceof Set &&
+              consoleState.descendantPids.has(b.pid)
+            );
+          }
+          if (b.backendType === 'ollama') {
+            return consoleState.rootKind === 'ollama';
+          }
+          return false;
+        };
+
+        const backendsWithTerminal = latestSnapshot.backends.map(({ pid, ...b }) =>
+          isControlledBackend({ ...b, pid })
             ? {
                 ...b,
                 canToggleTerminal: true,
@@ -250,11 +279,11 @@ export async function createMonitorApp(options = {}) {
           byModel: historyData.byModel,
           recentActivity: historyData.recentActivity,
           control: {
-            state: controller.getControlState(anyLlamaOnline),
+            state: controller.getControlState(anyOnline),
             lastError: controller.getLastError(),
             canToggleTerminal: consoleState.available,
             terminalVisible: consoleState.visible,
-            profiles: profiles.map(({ id, label }) => ({ id, label }))
+            profiles: activeProfiles.map(({ id, label }) => ({ id, label }))
           }
         });
 
@@ -294,7 +323,8 @@ export async function createMonitorApp(options = {}) {
         try {
           if (url.pathname === '/api/server/start') {
             const payload = await readJsonBody(req);
-            let selectedProfile = profiles[0];
+            const activeProfiles = await getProfiles();
+            let selectedProfile = activeProfiles[0];
             if ('profileId' in payload && payload.profileId !== undefined) {
               if (typeof payload.profileId !== 'string' || payload.profileId.trim() === '') {
                 res.writeHead(400, {
@@ -304,7 +334,7 @@ export async function createMonitorApp(options = {}) {
                 res.end(JSON.stringify({ ok: false, error: 'Perfil de modelo desconhecido.' }));
                 return;
               }
-              selectedProfile = profiles.find((p) => p.id === payload.profileId.trim());
+              selectedProfile = activeProfiles.find((p) => p.id === payload.profileId.trim());
             }
 
             if (!selectedProfile) {
@@ -337,8 +367,12 @@ export async function createMonitorApp(options = {}) {
                 return;
               }
               const targetId = payload.id.trim();
+              const consoleState = controller.getCachedConsoleState();
               const targetBackend = latestSnapshot.backends.find(
-                (b) => b.instanceKey === targetId && b.backendType === 'llama-server'
+                (b) =>
+                  b.instanceKey === targetId &&
+                  (b.backendType === 'llama-server' ||
+                    (b.backendType === 'ollama' && consoleState.rootKind === 'ollama'))
               );
               if (!targetBackend) {
                 res.writeHead(404, {

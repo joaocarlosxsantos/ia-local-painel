@@ -11,7 +11,8 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createMonitorApp, isAllowedHost } from '../src/server.mjs';
-import { selectProcessesToKill, findControlledConsolePid } from '../src/control.mjs';
+import { selectProcessesToKill, findControlledConsolePid, createServerController } from '../src/control.mjs';
+import { loadProfiles } from '../src/profiles.mjs';
 
 const execFileAsync = promisify(execFile);
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -291,6 +292,14 @@ describe('Servidor do painel: offline, múltiplos backends e segurança', () => 
       port: 0,
       pollIntervalMs: 0,
       historyPath: path.join(dir, 'history.json'),
+      profiles: [
+        {
+          id: 'perfil-teste',
+          label: 'Modelo Teste',
+          executable: 'C:\\Users\\dev\\.unsloth\\unsloth.exe',
+          args: ['run', '--model', 'teste']
+        }
+      ],
       discoveryDeps: {
         listLlamaProcesses: async () => [
           {
@@ -404,6 +413,14 @@ describe('Servidor do painel: offline, múltiplos backends e segurança', () => 
       port: 0,
       pollIntervalMs: 0,
       historyPath: path.join(dir, 'history.json'),
+      profiles: [
+        {
+          id: 'perfil-teste',
+          label: 'Modelo Teste',
+          executable: 'C:\\Users\\dev\\.unsloth\\unsloth.exe',
+          args: ['run', '--model', 'teste']
+        }
+      ],
       discoveryDeps: {
         listLlamaProcesses: async () => [],
         fetchFn: async () => ({ ok: false, status: 404 }),
@@ -485,6 +502,14 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
       port: 0,
       pollIntervalMs: 0,
       historyPath: path.join(dir, 'history.json'),
+      profiles: [
+        {
+          id: 'perfil-teste',
+          label: 'Modelo Teste',
+          executable: 'C:\\Users\\dev\\.unsloth\\unsloth.exe',
+          args: ['run', '--model', 'teste']
+        }
+      ],
       discoveryDeps: {
         listLlamaProcesses: async () => [],
         fetchFn: async () => ({ ok: false, status: 404 }),
@@ -668,6 +693,14 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
       port: 0,
       pollIntervalMs: 0,
       historyPath: path.join(dir, 'history.json'),
+      profiles: [
+        {
+          id: 'perfil-teste',
+          label: 'Modelo Teste',
+          executable: 'C:\\Users\\dev\\.unsloth\\unsloth.exe',
+          args: ['run', '--model', 'teste']
+        }
+      ],
       discoveryDeps: {
         listLlamaProcesses: async () => [
           {
@@ -777,6 +810,14 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
       port: 0,
       pollIntervalMs: 0,
       historyPath: path.join(dir, 'history.json'),
+      profiles: [
+        {
+          id: 'perfil-teste',
+          label: 'Modelo Teste',
+          executable: 'C:\\Users\\dev\\.unsloth\\unsloth.exe',
+          args: ['run', '--model', 'teste']
+        }
+      ],
       discoveryDeps: {
         listLlamaProcesses: async () => [],
         fetchFn: async () => ({ ok: false, status: 404 }),
@@ -832,6 +873,14 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
       port: 0,
       pollIntervalMs: 0,
       historyPath: path.join(dir, 'history.json'),
+      profiles: [
+        {
+          id: 'perfil-teste',
+          label: 'Modelo Teste',
+          executable: 'C:\\Users\\dev\\.unsloth\\unsloth.exe',
+          args: ['run', '--model', 'teste']
+        }
+      ],
       discoveryDeps: {
         listLlamaProcesses: async () => [],
         fetchFn: async () => ({ ok: false, status: 404 }),
@@ -848,6 +897,323 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
 
       const html = await fetch(`${app.url}/`).then((r) => r.text());
       assert.ok(html.includes('href="/favicon.svg"'));
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Auto-detecção de modelos, Ollama e árvore de terminal', () => {
+  it('auto-detecta HuggingFace/Unsloth, agrupa shards, ignora mmproj e faz fallback para llama-server', async () => {
+    const dir = await makeTempDir();
+    try {
+      const fakeHome = path.join(dir, 'home');
+      const unslothExe = path.join(fakeHome, '.unsloth', 'studio', 'unsloth_studio', 'Scripts', 'unsloth.exe');
+      await fs.mkdir(path.dirname(unslothExe), { recursive: true });
+      await fs.writeFile(unslothExe, '', 'utf8');
+
+      const hfHub = path.join(fakeHome, '.cache', 'huggingface', 'hub');
+      const snapDir = path.join(hfHub, 'models--unsloth--Qwen4-35B-A3B-GGUF', 'snapshots', 'abc123');
+      const variantDir = path.join(snapDir, 'UD-IQ4_XS');
+      await fs.mkdir(variantDir, { recursive: true });
+      await fs.mkdir(path.join(hfHub, 'models--unsloth--Qwen4-35B-A3B-GGUF', 'refs'), { recursive: true });
+      await fs.writeFile(path.join(hfHub, 'models--unsloth--Qwen4-35B-A3B-GGUF', 'refs', 'main'), 'abc123\n', 'utf8');
+
+      // Shards + mmproj
+      await fs.writeFile(path.join(variantDir, 'Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf'), '', 'utf8');
+      await fs.writeFile(path.join(variantDir, 'Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf'), '', 'utf8');
+      await fs.writeFile(path.join(snapDir, 'mmproj-F16.gguf'), '', 'utf8');
+
+      const profiles = await loadProfiles(undefined, {
+        userHome: fakeHome,
+        env: {},
+        deps: { unslothExe, llamaServerExe: null, ollamaExe: null }
+      });
+
+      assert.equal(profiles.length, 1);
+      assert.equal(profiles[0].label, 'Qwen4-35B-A3B (UD-IQ4_XS) · Unsloth');
+      assert.equal(profiles[0].executable, unslothExe);
+      assert.ok(profiles[0].args.includes('unsloth/Qwen4-35B-A3B-GGUF'));
+      assert.ok(profiles[0].args.includes('UD-IQ4_XS'));
+
+      // Sem unsloth.exe, mas com llama-server.exe
+      const llamaExe = path.join(fakeHome, '.unsloth', 'llama.cpp', 'llama-server.exe');
+      const llamaProfiles = await loadProfiles(undefined, {
+        userHome: fakeHome,
+        env: {},
+        deps: { unslothExe: null, llamaServerExe: llamaExe, ollamaExe: null }
+      });
+      assert.equal(llamaProfiles.length, 1);
+      assert.equal(llamaProfiles[0].label, 'Qwen4-35B-A3B (UD-IQ4_XS) · llama.cpp');
+      assert.ok(llamaProfiles[0].args[1].endsWith('00001-of-00002.gguf'));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-detecta manifests do Ollama (library, namespace e host customizado)', async () => {
+    const dir = await makeTempDir();
+    try {
+      const fakeHome = path.join(dir, 'home');
+      const manifests = path.join(fakeHome, '.ollama', 'models', 'manifests');
+      const files = [
+        'registry.ollama.ai/library/qwen3.5/0.8b',
+        'registry.ollama.ai/library/llama3.2/latest',
+        'registry.ollama.ai/devuser/meu-modelo/q4',
+        'hf.co/unsloth/Qwen-GGUF/Q4_K_M'
+      ];
+      for (const rel of files) {
+        const full = path.join(manifests, ...rel.split('/'));
+        await fs.mkdir(path.dirname(full), { recursive: true });
+        await fs.writeFile(full, '{}', 'utf8');
+      }
+
+      const ollamaExe = 'C:\\Users\\dev\\AppData\\Local\\Programs\\Ollama\\ollama.exe';
+      const profiles = await loadProfiles(undefined, {
+        userHome: fakeHome,
+        env: {},
+        deps: { unslothExe: null, llamaServerExe: null, ollamaExe }
+      });
+
+      assert.deepEqual(
+        profiles.map((p) => ({ kind: p.kind, model: p.model, label: p.label })),
+        [
+          { kind: 'ollama', model: 'hf.co/unsloth/Qwen-GGUF:Q4_K_M', label: 'hf.co/unsloth/Qwen-GGUF:Q4_K_M · Ollama' },
+          { kind: 'ollama', model: 'devuser/meu-modelo:q4', label: 'devuser/meu-modelo:q4 · Ollama' },
+          { kind: 'ollama', model: 'llama3.2', label: 'llama3.2 · Ollama' },
+          { kind: 'ollama', model: 'qwen3.5:0.8b', label: 'qwen3.5:0.8b · Ollama' }
+        ]
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('mescla config.json com prioridade, respeita autoDiscover:false e retorna [] quando vazio', async () => {
+    const dir = await makeTempDir();
+    try {
+      const fakeHome = path.join(dir, 'home');
+      const emptyProfiles = await loadProfiles(path.join(dir, 'inexistente.json'), {
+        userHome: fakeHome,
+        env: {},
+        deps: { unslothExe: null, llamaServerExe: null, ollamaExe: null }
+      });
+      assert.deepEqual(emptyProfiles, []);
+
+      // Cria modelo Ollama e config.json com override + extraModelDirs
+      const manifests = path.join(fakeHome, '.ollama', 'models', 'manifests', 'registry.ollama.ai', 'library', 'qwen3.5');
+      await fs.mkdir(manifests, { recursive: true });
+      await fs.writeFile(path.join(manifests, '2b'), '{}', 'utf8');
+
+      const extraDir = path.join(dir, 'extra-gguf');
+      await fs.mkdir(extraDir, { recursive: true });
+      await fs.writeFile(path.join(extraDir, 'Phi-4-Q4_K_M.gguf'), '', 'utf8');
+
+      const configPath = path.join(dir, 'config.json');
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          autoDiscover: true,
+          extraModelDirs: [extraDir],
+          profiles: [
+            {
+              id: 'meu-qwen-custom',
+              kind: 'ollama',
+              model: 'qwen3.5:2b',
+              label: 'Qwen 2B Customizado'
+            }
+          ]
+        }),
+        'utf8'
+      );
+
+      const merged = await loadProfiles(configPath, {
+        userHome: fakeHome,
+        env: {},
+        deps: {
+          unslothExe: null,
+          llamaServerExe: 'C:\\Users\\dev\\llama-server.exe',
+          ollamaExe: 'C:\\Users\\dev\\ollama.exe'
+        }
+      });
+
+      assert.equal(merged.length, 2);
+      assert.equal(merged[0].id, 'meu-qwen-custom');
+      assert.equal(merged[1].label, 'Phi-4 (Q4_K_M) · llama.cpp');
+
+      // autoDiscover: false retorna apenas explícitos
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          autoDiscover: false,
+          extraModelDirs: [extraDir],
+          profiles: [
+            {
+              id: 'unico',
+              kind: 'ollama',
+              model: 'qwen3.5:2b',
+              label: 'Único'
+            }
+          ]
+        }),
+        'utf8'
+      );
+
+      const onlyExplicit = await loadProfiles(configPath, {
+        userHome: fakeHome,
+        env: {},
+        deps: {
+          unslothExe: null,
+          llamaServerExe: 'C:\\Users\\dev\\llama-server.exe',
+          ollamaExe: 'C:\\Users\\dev\\ollama.exe'
+        }
+      });
+      assert.deepEqual(onlyExplicit.map((p) => p.id), ['unico']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('suporta startServer e stopServer para perfil ollama mockado sem matar ollama externo', async () => {
+    const calls = [];
+    let psModels = [];
+    let killedPids = [];
+    let ollamaPortBusy = false;
+    let ollamaAlive = true;
+
+    const controller = createServerController({
+      userHome: 'C:\\Users\\dev',
+      isPortOccupied: async () => ollamaPortBusy,
+      launchHiddenConsole: async (profile) => {
+        calls.push({ type: 'launch', executable: profile.executable, args: profile.args });
+        ollamaPortBusy = true;
+        ollamaAlive = true;
+        return { ok: true, conhostPid: 777 };
+      },
+      listTargetProcesses: async () =>
+        ollamaAlive
+          ? [
+              { ProcessId: 800, ParentProcessId: 10, Name: 'conhost.exe' },
+              { ProcessId: 801, ParentProcessId: 800, Name: 'ollama.exe', ExecutablePath: 'C:\\Users\\dev\\ollama.exe' },
+              { ProcessId: 902, ParentProcessId: 999, Name: 'ollama.exe', ExecutablePath: 'C:\\Users\\dev\\ollama.exe' }
+            ]
+          : [{ ProcessId: 902, ParentProcessId: 999, Name: 'ollama.exe', ExecutablePath: 'C:\\Users\\dev\\ollama.exe' }],
+      killPid: async (pid) => {
+        killedPids.push(pid);
+        if (pid === 801) ollamaAlive = false;
+        ollamaPortBusy = false;
+      },
+      fetchFn: async (url, opts) => {
+        if (url.endsWith('/api/tags')) {
+          return { ok: true, status: 200, json: async () => ({ models: [] }) };
+        }
+        if (url.endsWith('/api/generate')) {
+          const body = JSON.parse(opts.body);
+          calls.push({ type: 'generate', body });
+          if (body.keep_alive === 0) {
+            psModels = [];
+          } else {
+            psModels = [{ name: body.model }];
+          }
+          return { ok: true, status: 200, json: async () => ({ done: true }) };
+        }
+        if (url.endsWith('/api/ps')) {
+          return { ok: true, status: 200, json: async () => ({ models: psModels }) };
+        }
+        return { ok: false, status: 404, json: async () => null };
+      },
+      checkIsOnline: async () => psModels.length > 0,
+      monitorIntervalMs: 20
+    });
+
+    try {
+      const startRes = await controller.startServer({
+        id: 'auto-ollama-qwen3.5-0.8b',
+        kind: 'ollama',
+        model: 'qwen3.5:0.8b',
+        executable: 'C:\\Users\\dev\\ollama.exe',
+        args: ['serve']
+      });
+      assert.equal(startRes.state, 'starting');
+
+      await new Promise((r) => setTimeout(r, 80));
+      assert.ok(calls.some((c) => c.type === 'launch'));
+      assert.ok(calls.some((c) => c.type === 'generate' && c.body.model === 'qwen3.5:0.8b' && c.body.keep_alive === '24h'));
+      assert.equal(controller.getControlState(true), 'running');
+
+      const stopRes = await controller.stopServer();
+      assert.equal(stopRes.state, 'stopped');
+      assert.ok(calls.some((c) => c.type === 'generate' && c.body.model === 'qwen3.5:0.8b' && c.body.keep_alive === 0));
+      assert.deepEqual(killedPids, [801]);
+      assert.equal(killedPids.includes(902), false);
+    } finally {
+      controller.close();
+    }
+  });
+
+  it('aplica canToggleTerminal apenas ao backend pertencente à árvore do console controlado', async () => {
+    const dir = await makeTempDir();
+    const fakeHome = 'C:\\Users\\dev';
+    const rawProcs = [
+      { ProcessId: 4000, ParentProcessId: 100, Name: 'conhost.exe' },
+      {
+        ProcessId: 4001,
+        ParentProcessId: 4000,
+        Name: 'unsloth.exe',
+        ExecutablePath: 'C:\\Users\\dev\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe'
+      },
+      {
+        ProcessId: 4002,
+        ParentProcessId: 4001,
+        Name: 'llama-server.exe',
+        ExecutablePath: 'C:\\Users\\dev\\.unsloth\\llama.cpp\\llama-server.exe',
+        CommandLine: 'llama-server.exe --port 63303 --alias ModeloControlado'
+      },
+      {
+        ProcessId: 9001,
+        ParentProcessId: 999,
+        Name: 'llama-server.exe',
+        ExecutablePath: 'D:\\externo\\llama-server.exe',
+        CommandLine: 'llama-server.exe --port 63304 --alias ModeloExterno'
+      }
+    ];
+
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath: path.join(dir, 'history.json'),
+      profiles: [],
+      discoveryDeps: {
+        listAllProcesses: async () => rawProcs,
+        fetchFn: async (url) => {
+          if (url.includes('11434/api/ps')) {
+            return { ok: true, status: 200, json: async () => ({ models: [{ name: 'ollama-ext' }] }) };
+          }
+          if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+          if (url.endsWith('/metrics')) return { ok: true, status: 200, text: async () => '' };
+          if (url.endsWith('/slots')) return { ok: true, status: 200, json: async () => [] };
+          return { ok: false, status: 404 };
+        },
+        getGpuInfo: async () => null
+      },
+      controlDeps: {
+        userHome: fakeHome,
+        listTargetProcesses: async () => rawProcs,
+        controlConsoleWindow: async () => ({ ok: true, found: true, visible: false })
+      }
+    });
+
+    try {
+      await app.pollOnce();
+      const status = await fetch(`${app.url}/api/status`).then((r) => r.json());
+      const controlled = status.backends.find((b) => b.model === 'ModeloControlado');
+      const externalLlama = status.backends.find((b) => b.model === 'ModeloExterno');
+      const externalOllama = status.backends.find((b) => b.model === 'ollama-ext');
+
+      assert.equal(controlled.canToggleTerminal, true);
+      assert.equal(Boolean(externalLlama.canToggleTerminal), false);
+      assert.equal(Boolean(externalOllama.canToggleTerminal), false);
     } finally {
       await app.close();
       await fs.rm(dir, { recursive: true, force: true });

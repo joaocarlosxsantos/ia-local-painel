@@ -1,8 +1,10 @@
 {
+  "autoDiscover": true,
+  "extraModelDirs": [],
   "profiles": [
     {
-      "id": "unsloth-qwen4-35b",
-      "label": "Qwen4 35B A3B (UD-IQ4_XS)",
+      "id": "exemplo-unsloth-personalizado",
+      "label": "Exemplo: Qwen4 35B A3B (UD-IQ4_XS)",
       "executable": "%USERPROFILE%\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe",
       "args": [
         "run",

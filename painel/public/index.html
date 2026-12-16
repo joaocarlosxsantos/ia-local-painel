@@ -220,6 +220,11 @@
       border: 1px solid var(--border);
       background: var(--surface-alt);
       color: var(--text);
+      max-width: 100%;
+    }
+    .select-profile:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
     }
 
     .backend-actions {
@@ -616,7 +621,8 @@
       inFlight: false,
       controlState: 'stopped',
       actionInFlight: false,
-      lastActionError: null
+      lastActionError: null,
+      profiles: []
     };
 
     const fmtNum = new Intl.NumberFormat('pt-BR');
@@ -870,13 +876,16 @@
     function updateControlUI(control) {
       if (!control) return;
       state.controlState = control.state || 'stopped';
+      if (Array.isArray(control.profiles)) {
+        state.profiles = control.profiles;
+      }
 
       const btn = document.getElementById('btn-power');
       const confirmBar = document.getElementById('confirm-stop-bar');
       const select = document.getElementById('profile-select');
 
-      const profiles = Array.isArray(control.profiles) ? control.profiles : [];
-      if (profiles.length > 1) {
+      const profiles = state.profiles;
+      if (profiles.length >= 1) {
         const currentVal = select.value;
         select.innerHTML = profiles
           .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}</option>`)
@@ -884,6 +893,7 @@
         if (profiles.some((p) => p.id === currentVal)) {
           select.value = currentVal;
         }
+        select.disabled = state.controlState !== 'stopped' || state.actionInFlight;
         select.classList.remove('hidden');
       } else {
         select.classList.add('hidden');
@@ -903,6 +913,11 @@
         btn.textContent = 'Desligar servidor';
         btn.className = 'btn-power stop';
         btn.disabled = state.actionInFlight;
+      } else if (profiles.length === 0) {
+        btn.textContent = 'Nenhum modelo detectado';
+        btn.className = 'btn-power start';
+        btn.disabled = true;
+        confirmBar.classList.add('hidden');
       } else {
         btn.textContent = 'Ligar servidor';
         btn.className = 'btn-power start';
@@ -1003,7 +1018,7 @@
         const select = document.getElementById('profile-select');
         const profileId = !select.classList.contains('hidden') ? select.value : undefined;
         state.controlState = 'starting';
-        updateControlUI({ state: 'starting', profiles: [] });
+        updateControlUI({ state: 'starting' });
         sendServerAction('/api/server/start', profileId ? { profileId } : {});
       }
     });
@@ -1016,7 +1031,7 @@
     document.getElementById('btn-confirm-stop').addEventListener('click', () => {
       document.getElementById('confirm-stop-bar').classList.add('hidden');
       state.controlState = 'stopping';
-      updateControlUI({ state: 'stopping', profiles: [] });
+      updateControlUI({ state: 'stopping' });
       sendServerAction('/api/server/stop', {});
     });
 

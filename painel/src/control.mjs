@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const UNSLOTH_PORT = 8888;
+const OLLAMA_PORT = 11434;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LAUNCH_SCRIPT = path.resolve(__dirname, '../scripts/launch-hidden-console.ps1');
@@ -31,9 +32,22 @@ function normalizeWinPath(p) {
   return String(p || '').replace(/\//g, '\\').toLowerCase();
 }
 
+export function extractPortFromArgs(args, defaultPort = UNSLOTH_PORT) {
+  if (!Array.isArray(args)) return defaultPort;
+  for (let i = 0; i < args.length; i++) {
+    if ((args[i] === '-p' || args[i] === '--port') && args[i + 1]) {
+      const parsed = Number.parseInt(args[i + 1], 10);
+      if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+        return parsed;
+      }
+    }
+  }
+  return defaultPort;
+}
+
 /**
  * Seleciona apenas processos pertencentes ao servidor Unsloth/llama.cpp do usuário.
- * Nunca seleciona python.exe genérico, Ollama, node do painel ou shell pai.
+ * Nunca seleciona python.exe genérico, Ollama externo, node do painel ou shell pai.
  *
  * @param {Array<{ ProcessId: number, ParentProcessId?: number, Name: string, ExecutablePath?: string, CommandLine?: string }>} processes
  * @param {string} [userHome]
@@ -72,15 +86,10 @@ export function selectProcessesToKill(
 }
 
 /**
- * Acha na árvore de processos viva o PID do processo dono do console oculto
- * (unsloth.exe sob .unsloth\ ligado a um conhost.exe).
- * Retorna null se não houver conhost.exe dedicado na árvore (ex.: servidor externo).
- *
- * @param {Array<{ ProcessId: number, ParentProcessId?: number, Name: string, ExecutablePath?: string, CommandLine?: string }>} processes
- * @param {string} [userHome]
- * @returns {number | null}
+ * Identifica a árvore de processos do console oculto controlado pelo painel.
+ * Retorna { rootPid, rootKind, descendantPids } ou null se não houver conhost.exe dedicado.
  */
-export function findControlledConsolePid(processes, userHome = os.homedir()) {
+export function findControlledTreeInfo(processes, userHome = os.homedir()) {
   const unslothPrefix = normalizeWinPath(path.win32.join(userHome, '.unsloth')) + '\\';
   const conhostPids = new Set();
   const conhostParents = new Map();
@@ -96,28 +105,72 @@ export function findControlledConsolePid(processes, userHome = os.homedir()) {
 
   if (conhostPids.size === 0) return null;
 
+  let rootPid = null;
+  let rootKind = null;
+
   for (const proc of processes || []) {
     const pid = Number(proc?.ProcessId);
     const ppid = Number(proc?.ParentProcessId) || 0;
     const name = String(proc?.Name || '').toLowerCase();
     const exePath = normalizeWinPath(extractExePath(proc));
-    if (name === 'unsloth.exe' && Number.isInteger(pid) && pid > 0 && exePath.startsWith(unslothPrefix)) {
-      if (conhostPids.has(ppid)) {
-        return pid;
-      }
-      for (const [, chParent] of conhostParents.entries()) {
-        if (chParent === pid) return pid;
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+
+    const hasConhost =
+      conhostPids.has(ppid) || Array.from(conhostParents.values()).includes(pid);
+    if (!hasConhost) continue;
+
+    if (name === 'unsloth.exe' && exePath.startsWith(unslothPrefix)) {
+      rootPid = pid;
+      rootKind = 'llama-server';
+      break;
+    }
+    if (name === 'llama-server.exe') {
+      rootPid = pid;
+      rootKind = 'llama-server';
+      break;
+    }
+    if (name === 'ollama.exe') {
+      rootPid = pid;
+      rootKind = 'ollama';
+      break;
+    }
+  }
+
+  if (!rootPid) return null;
+
+  const descendantPids = new Set([rootPid]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const proc of processes || []) {
+      const pid = Number(proc?.ProcessId);
+      const ppid = Number(proc?.ParentProcessId) || 0;
+      if (Number.isInteger(pid) && pid > 0 && descendantPids.has(ppid) && !descendantPids.has(pid)) {
+        descendantPids.add(pid);
+        added = true;
       }
     }
   }
 
-  return null;
+  return { rootPid, rootKind, descendantPids };
+}
+
+/**
+ * Acha na árvore de processos viva o PID do processo dono do console oculto.
+ * Retorna null se não houver conhost.exe dedicado na árvore (ex.: servidor externo).
+ *
+ * @param {Array<{ ProcessId: number, ParentProcessId?: number, Name: string, ExecutablePath?: string, CommandLine?: string }>} processes
+ * @param {string} [userHome]
+ * @returns {number | null}
+ */
+export function findControlledConsolePid(processes, userHome = os.homedir()) {
+  return findControlledTreeInfo(processes, userHome)?.rootPid ?? null;
 }
 
 export async function defaultListTargetProcesses() {
   try {
     const psCmd =
-      "Get-CimInstance Win32_Process -Filter \"name='unsloth.exe' or name='llama-server.exe' or name='conhost.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
+      "Get-CimInstance Win32_Process -Filter \"name='unsloth.exe' or name='llama-server.exe' or name='conhost.exe' or name='ollama.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
     const { stdout } = await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psCmd],
@@ -206,6 +259,20 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function fetchJsonWithTimeout(fetchFn, url, options = {}, timeoutMs = 1000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetchFn(url, { ...options, signal: controller.signal });
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function createServerController(options = {}) {
   const userHome = options.userHome || os.homedir();
   const listProcesses = options.listTargetProcesses || defaultListTargetProcesses;
@@ -213,6 +280,9 @@ export function createServerController(options = {}) {
   const isPortOccupied = options.isPortOccupied || defaultIsPortOccupied;
   const launchHiddenConsole = options.launchHiddenConsole || defaultLaunchHiddenConsole;
   const controlConsoleWindow = options.controlConsoleWindow || defaultControlConsoleWindow;
+  const fetchFn = options.fetchFn || globalThis.fetch;
+  const ollamaBaseUrl = options.ollamaBaseUrl || `http://127.0.0.1:${OLLAMA_PORT}`;
+  const ollamaReadyTimeoutMs = options.ollamaReadyTimeoutMs ?? 15000;
   const startTimeoutMs = options.startTimeoutMs ?? 90000;
   const earlyExitGraceMs = options.earlyExitGraceMs ?? 3000;
   const monitorIntervalMs = options.monitorIntervalMs ?? 1500;
@@ -221,7 +291,13 @@ export function createServerController(options = {}) {
   let transitionState = null; // 'starting' | 'stopping' | null
   let lastError = null;
   let startMonitorTimer = null;
-  let cachedConsole = { pid: null, available: false, visible: false };
+  let cachedConsole = {
+    pid: null,
+    rootKind: null,
+    descendantPids: new Set(),
+    available: false,
+    visible: false
+  };
 
   function clearStartMonitor() {
     if (startMonitorTimer) {
@@ -230,9 +306,9 @@ export function createServerController(options = {}) {
     }
   }
 
-  function getControlState(anyLlamaOnline) {
+  function getControlState(anyOnline) {
     if (transitionState === 'starting') {
-      if (anyLlamaOnline) {
+      if (anyOnline) {
         transitionState = null;
         clearStartMonitor();
         return 'running';
@@ -242,7 +318,35 @@ export function createServerController(options = {}) {
     if (transitionState === 'stopping') {
       return 'stopping';
     }
-    return anyLlamaOnline ? 'running' : 'stopped';
+    return anyOnline ? 'running' : 'stopped';
+  }
+
+  async function unloadOllamaModels() {
+    const psRes = await fetchJsonWithTimeout(fetchFn, `${ollamaBaseUrl}/api/ps`, {}, 1000);
+    if (!psRes.ok || !Array.isArray(psRes.data?.models) || psRes.data.models.length === 0) {
+      return false;
+    }
+
+    for (const m of psRes.data.models) {
+      const modelName = m?.name || m?.model;
+      if (!modelName) continue;
+      await fetchJsonWithTimeout(
+        fetchFn,
+        `${ollamaBaseUrl}/api/generate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: modelName,
+            prompt: '',
+            keep_alive: 0,
+            stream: false
+          })
+        },
+        3000
+      );
+    }
+    return true;
   }
 
   async function stopServer() {
@@ -257,8 +361,12 @@ export function createServerController(options = {}) {
     lastError = null;
 
     try {
+      // Descarrega modelos Ollama da VRAM imediatamente se houver algum ativo
+      await unloadOllamaModels();
+
       const initialProcs = await listProcesses();
       const { unslothPids, llamaPids } = selectProcessesToKill(initialProcs, userHome);
+      const controlledTree = findControlledTreeInfo(initialProcs, userHome);
 
       for (const pid of unslothPids) {
         try {
@@ -268,12 +376,28 @@ export function createServerController(options = {}) {
         }
       }
 
-      await delay(500);
+      // Encerra ollama.exe apenas se pertencer ao console oculto controlado pelo painel
+      if (controlledTree?.rootKind === 'ollama' && controlledTree.rootPid) {
+        try {
+          await killPid(controlledTree.rootPid);
+        } catch {
+          // Ignora se já encerrado
+        }
+      }
 
-      // Varredura de llama-server.exe órfãos sob .unsloth\llama.cpp\
+      if (unslothPids.length > 0 || llamaPids.length > 0) {
+        await delay(500);
+      }
+
+      // Varredura de llama-server.exe órfãos sob .unsloth\llama.cpp\ ou árvore controlada
       const remainingProcs = await listProcesses();
       const orphanSelection = selectProcessesToKill(remainingProcs, userHome);
       const remainingLlama = new Set([...llamaPids, ...orphanSelection.llamaPids]);
+      if (controlledTree?.rootKind === 'llama-server') {
+        for (const pid of controlledTree.descendantPids) {
+          remainingLlama.add(pid);
+        }
+      }
       for (const pid of remainingLlama) {
         try {
           await killPid(pid);
@@ -282,13 +406,16 @@ export function createServerController(options = {}) {
         }
       }
 
-      // Aguarda processos sumirem e porta 8888 liberar (até 10s)
+      const hadManagedLlama = unslothPids.length > 0 || remainingLlama.size > 0;
+
+      // Aguarda processos controlados sumirem e porta 8888 liberar (até 10s)
       const deadline = Date.now() + 10000;
       while (Date.now() < deadline) {
         const procs = await listProcesses();
         const sel = selectProcessesToKill(procs, userHome);
-        const portBusy = await isPortOccupied(UNSLOTH_PORT);
-        if (sel.unslothPids.length === 0 && sel.llamaPids.length === 0 && !portBusy) {
+        const tree = findControlledTreeInfo(procs, userHome);
+        const portBusy = hadManagedLlama ? await isPortOccupied(UNSLOTH_PORT) : false;
+        if (sel.unslothPids.length === 0 && sel.llamaPids.length === 0 && !tree && !portBusy) {
           transitionState = null;
           return { ok: true, state: 'stopped' };
         }
@@ -303,6 +430,119 @@ export function createServerController(options = {}) {
     }
   }
 
+  async function waitForOllamaTags(timeoutMs) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const res = await fetchJsonWithTimeout(fetchFn, `${ollamaBaseUrl}/api/tags`, {}, 1000);
+      if (res.ok) return true;
+      await delay(250);
+    }
+    return false;
+  }
+
+  async function startOllamaProfile(profile) {
+    if (!profile?.model) {
+      const err = new Error('Perfil Ollama sem nome de modelo.');
+      err.statusCode = 400;
+      lastError = err.message;
+      throw err;
+    }
+
+    const ollamaPortBusy = await isPortOccupied(OLLAMA_PORT);
+    if (!ollamaPortBusy) {
+      try {
+        await launchHiddenConsole(profile);
+      } catch {
+        lastError = 'Não foi possível iniciar o servidor em console oculto no Windows.';
+        const wrapped = new Error(lastError);
+        wrapped.statusCode = 502;
+        throw wrapped;
+      }
+    }
+
+    transitionState = 'starting';
+    lastError = null;
+
+    // Aguarda /api/tags e solicita carregamento do modelo em VRAM em background
+    (async () => {
+      try {
+        if (!ollamaPortBusy) {
+          const ready = await waitForOllamaTags(ollamaReadyTimeoutMs);
+          if (!ready) {
+            if (transitionState === 'starting') {
+              lastError = 'Ollama não respondeu em /api/tags dentro do prazo.';
+              transitionState = null;
+              clearStartMonitor();
+            }
+            return;
+          }
+        }
+
+        const genRes = await fetchJsonWithTimeout(
+          fetchFn,
+          `${ollamaBaseUrl}/api/generate`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              model: profile.model,
+              prompt: '',
+              keep_alive: '24h',
+              stream: false
+            })
+          },
+          startTimeoutMs
+        );
+
+        if (!genRes.ok && transitionState === 'starting') {
+          lastError = `Falha ao carregar modelo ${profile.model} no Ollama.`;
+          transitionState = null;
+          clearStartMonitor();
+          return;
+        }
+
+        const online = await checkIsOnline();
+        if (online && transitionState === 'starting') {
+          transitionState = null;
+          clearStartMonitor();
+        }
+      } catch {
+        if (transitionState === 'starting') {
+          lastError = `Erro ao carregar modelo ${profile.model} no Ollama.`;
+          transitionState = null;
+          clearStartMonitor();
+        }
+      }
+    })();
+
+    const deadline = Date.now() + startTimeoutMs;
+    clearStartMonitor();
+    startMonitorTimer = setInterval(async () => {
+      if (transitionState !== 'starting') {
+        clearStartMonitor();
+        return;
+      }
+      try {
+        const online = await checkIsOnline();
+        if (online) {
+          transitionState = null;
+          clearStartMonitor();
+          return;
+        }
+      } catch {
+        // Continua aguardando até o prazo
+      }
+      if (Date.now() >= deadline) {
+        lastError = 'O servidor não respondeu dentro do prazo após iniciar.';
+        transitionState = null;
+        clearStartMonitor();
+      }
+    }, monitorIntervalMs);
+    if (typeof startMonitorTimer.unref === 'function') startMonitorTimer.unref();
+
+    return { ok: true, state: 'starting' };
+  }
+
   async function startServer(profile) {
     if (transitionState) {
       const err = new Error('Já existe uma ação em andamento.');
@@ -310,9 +550,16 @@ export function createServerController(options = {}) {
       throw err;
     }
 
-    const portBusy = await isPortOccupied(UNSLOTH_PORT);
+    if (profile?.kind === 'ollama') {
+      return startOllamaProfile(profile);
+    }
+
+    const targetPort = extractPortFromArgs(profile?.args, UNSLOTH_PORT);
+    const portBusy = await isPortOccupied(targetPort);
     if (portBusy) {
-      const err = new Error('A porta 8888 já está ocupada. Encerre o processo atual antes de ligar.');
+      const err = new Error(
+        `A porta ${targetPort} já está ocupada. Encerre o processo atual antes de ligar.`
+      );
       err.statusCode = 409;
       lastError = err.message;
       throw err;
@@ -351,8 +598,9 @@ export function createServerController(options = {}) {
           }
           if (Date.now() - startedAt >= earlyExitGraceMs) {
             const procs = await listProcesses();
-            const sel = selectProcessesToKill(procs, userHome);
-            if (sel.unslothPids.length === 0 && sel.llamaPids.length === 0) {
+            const selAfter = selectProcessesToKill(procs, userHome);
+            const tree = findControlledTreeInfo(procs, userHome);
+            if (selAfter.unslothPids.length === 0 && selAfter.llamaPids.length === 0 && !tree) {
               lastError = 'O servidor encerrou logo após iniciar.';
               transitionState = null;
               clearStartMonitor();
@@ -371,7 +619,7 @@ export function createServerController(options = {}) {
       if (typeof startMonitorTimer.unref === 'function') startMonitorTimer.unref();
 
       return { ok: true, state: 'starting' };
-    } catch (err) {
+    } catch {
       transitionState = null;
       lastError = 'Não foi possível iniciar o servidor em console oculto no Windows.';
       const wrapped = new Error(lastError);
@@ -381,24 +629,40 @@ export function createServerController(options = {}) {
   }
 
   async function syncConsoleStateFromProcesses(processes) {
-    const pid = findControlledConsolePid(processes, userHome);
-    if (!pid) {
-      cachedConsole = { pid: null, available: false, visible: false };
+    const tree = findControlledTreeInfo(processes, userHome);
+    if (!tree) {
+      cachedConsole = {
+        pid: null,
+        rootKind: null,
+        descendantPids: new Set(),
+        available: false,
+        visible: false
+      };
       return { available: false, visible: false };
     }
-    if (cachedConsole.pid === pid && cachedConsole.available) {
+    if (cachedConsole.pid === tree.rootPid && cachedConsole.available) {
+      cachedConsole.rootKind = tree.rootKind;
+      cachedConsole.descendantPids = tree.descendantPids;
       return { available: true, visible: cachedConsole.visible };
     }
     try {
-      const res = await controlConsoleWindow(pid, 'status');
+      const res = await controlConsoleWindow(tree.rootPid, 'status');
       cachedConsole = {
-        pid,
+        pid: tree.rootPid,
+        rootKind: tree.rootKind,
+        descendantPids: tree.descendantPids,
         available: Boolean(res?.found),
         visible: Boolean(res?.visible)
       };
       return { available: cachedConsole.available, visible: cachedConsole.visible };
     } catch {
-      cachedConsole = { pid, available: false, visible: false };
+      cachedConsole = {
+        pid: tree.rootPid,
+        rootKind: tree.rootKind,
+        descendantPids: tree.descendantPids,
+        available: false,
+        visible: false
+      };
       return { available: false, visible: false };
     }
   }
@@ -406,7 +670,10 @@ export function createServerController(options = {}) {
   function getCachedConsoleState() {
     return {
       available: cachedConsole.available,
-      visible: cachedConsole.visible
+      visible: cachedConsole.visible,
+      rootPid: cachedConsole.pid,
+      rootKind: cachedConsole.rootKind,
+      descendantPids: cachedConsole.descendantPids
     };
   }
 
@@ -417,22 +684,36 @@ export function createServerController(options = {}) {
 
   async function toggleConsole(action = 'toggle') {
     const procs = await listProcesses();
-    const pid = findControlledConsolePid(procs, userHome);
-    if (!pid) {
-      cachedConsole = { pid: null, available: false, visible: false };
+    const tree = findControlledTreeInfo(procs, userHome);
+    if (!tree) {
+      cachedConsole = {
+        pid: null,
+        rootKind: null,
+        descendantPids: new Set(),
+        available: false,
+        visible: false
+      };
       const err = new Error('Terminal oculto controlado pelo painel não encontrado.');
       err.statusCode = 404;
       throw err;
     }
-    const res = await controlConsoleWindow(pid, action);
+    const res = await controlConsoleWindow(tree.rootPid, action);
     if (!res?.found) {
-      cachedConsole = { pid: null, available: false, visible: false };
+      cachedConsole = {
+        pid: null,
+        rootKind: null,
+        descendantPids: new Set(),
+        available: false,
+        visible: false
+      };
       const err = new Error('Janela do terminal do servidor não encontrada.');
       err.statusCode = 404;
       throw err;
     }
     cachedConsole = {
-      pid,
+      pid: tree.rootPid,
+      rootKind: tree.rootKind,
+      descendantPids: tree.descendantPids,
       available: true,
       visible: Boolean(res.visible)
     };

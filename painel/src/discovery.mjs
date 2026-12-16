@@ -21,7 +21,7 @@ async function readFirstLineSecret(filePath) {
 export async function defaultListAllRelevantProcesses() {
   try {
     const psCmd =
-      "Get-CimInstance Win32_Process -Filter \"name='llama-server.exe' or name='unsloth.exe' or name='conhost.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
+      "Get-CimInstance Win32_Process -Filter \"name='llama-server.exe' or name='unsloth.exe' or name='conhost.exe' or name='ollama.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
     const { stdout } = await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psCmd],
@@ -203,6 +203,7 @@ export async function collectBackendsAndHardware(deps = {}) {
       return {
         instanceKey: `llama-server:${proc.port}:${proc.model}`,
         backendType: 'llama-server',
+        pid: proc.pid,
         port: proc.port,
         online: Boolean(isOnline),
         statusText: healthRes.data?.status || (isOnline ? 'ok' : 'offline'),
