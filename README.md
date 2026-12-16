@@ -27,8 +27,9 @@ Tudo roda apenas em `127.0.0.1` — nada sai da sua máquina. Não grava prompts
 
 | Recurso | O que faz |
 |---------|-----------|
-| **Métricas ao vivo** | Velocidade de entrada/saída (tok/s), tokens de entrada/saída/cache, requisições em fila/andamento e uso da janela de contexto. |
-| **Hardware em tempo real** | GPU, VRAM, temperatura e consumo via `nvidia-smi`; memória RAM do sistema. |
+| **Métricas ao vivo** | Velocidade de entrada/saída (tok/s) com sparkline, tokens de entrada/saída/cache, taxa de acerto do KV cache (%), ocupação de slots (`ativos / total`), requisições em fila/andamento e uso da janela de contexto. |
+| **Backends Ollama** | Exibe VRAM alocada (e offload para RAM), tamanho do modelo, contagem de parâmetros e tempo restante até expirar (`/api/ps`). |
+| **Hardware em tempo real** | GPU, VRAM com sparkline de tendência, temperatura e consumo via `nvidia-smi`; memória RAM do sistema. |
 | **Histórico local persistente** | Agregação por período (`24h`, `7d`, `Tudo`) com detecção automática de reinício de contadores. Sem gravar prompts ou respostas. |
 | **Auto-detecção de modelos** | Descobre modelos no cache HuggingFace/Unsloth, manifests do Ollama, LM Studio e pastas extras configuradas. Agrupa shards `.gguf` e ignora `mmproj`. |
 | **Controle pelo navegador** | Liga e desliga modelos Unsloth, `llama-server` e Ollama direto pelo painel. |
@@ -180,7 +181,7 @@ Todos os endpoints retornam JSON e exigem header `Host` válido (`127.0.0.1` ou 
 
 Resposta de `/api/status` inclui:
 - `backends[].canToggleTerminal`: `true` apenas para backends iniciados pelo painel.
-- `control.profiles[]`: lista de perfis disponíveis (`{ id, label }`) para o seletor da UI.
+- `control.profiles[]`: lista de perfis disponíveis (`{ id, label, sizeBytes? }`) para o seletor da UI (com tamanho em GB quando disponível).
 
 ---
 

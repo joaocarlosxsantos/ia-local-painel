@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 
 import { parsePrometheusMetrics, parseLlamaCmdLine, parseQuantizationFromPath } from '../src/metrics.mjs';
 import { HistoryStore } from '../src/history.mjs';
@@ -13,6 +14,7 @@ import { promisify } from 'node:util';
 import { createMonitorApp, isAllowedHost } from '../src/server.mjs';
 import { selectProcessesToKill, findControlledConsolePid, createServerController } from '../src/control.mjs';
 import { loadProfiles } from '../src/profiles.mjs';
+import { collectBackendsAndHardware } from '../src/discovery.mjs';
 
 const execFileAsync = promisify(execFile);
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -1435,5 +1437,276 @@ describe('Auto-detecção de modelos, Ollama e árvore de terminal', () => {
     } finally {
       directController.close();
     }
+  });
+});
+
+describe('Métricas enriquecidas, tamanho de perfis e fluxo do botão Ligar', () => {
+  it('expõe campos do Ollama /api/ps, cacheHitPercent e slotsActive/slotsTotal', async () => {
+    const res = await collectBackendsAndHardware({
+      listLlamaProcesses: async () => [
+        {
+          pid: 101,
+          port: 63303,
+          model: 'Qwen4',
+          quantization: 'Q4_K_M',
+          ctxSize: 32768,
+          apiKeyFile: null
+        },
+        {
+          pid: 102,
+          port: 63304,
+          model: 'ZeroTokens',
+          quantization: 'Q8_0',
+          ctxSize: 8192,
+          apiKeyFile: null
+        }
+      ],
+      fetchFn: async (url) => {
+        if (url.includes('11434/api/ps')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              models: [
+                {
+                  name: 'qwen3.5:35b',
+                  size: 20_000_000_000,
+                  size_vram: 14_000_000_000,
+                  context_length: 32768,
+                  expires_at: '2026-12-16T18:00:00Z',
+                  details: {
+                    parameter_size: '35B',
+                    quantization_level: 'Q4_K_M'
+                  }
+                }
+              ]
+            })
+          };
+        }
+        if (url.startsWith('http://127.0.0.1:63303')) {
+          if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+          if (url.endsWith('/metrics')) {
+            return {
+              ok: true,
+              status: 200,
+              text: async () => [
+                'llamacpp:prompt_tokens_total 250',
+                'llamacpp:prompt_tokens_cached_total 750',
+                'llamacpp:tokens_predicted_total 100'
+              ].join('\n')
+            };
+          }
+          if (url.endsWith('/slots')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => [
+                { id: 0, id_task: 1, n_ctx: 32768, is_processing: true, n_prompt_tokens_processed: 512 },
+                { id: 1, id_task: 0, n_ctx: 32768, is_processing: false, n_prompt_tokens_processed: 0 }
+              ]
+            };
+          }
+        }
+        if (url.startsWith('http://127.0.0.1:63304')) {
+          if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+          if (url.endsWith('/metrics')) return { ok: true, status: 200, text: async () => '' };
+          if (url.endsWith('/slots')) return { ok: true, status: 200, json: async () => [] };
+        }
+        return { ok: false, status: 404 };
+      },
+      getGpuInfo: async () => null
+    });
+
+    const llama = res.backends.find((b) => b.model === 'Qwen4');
+    assert.equal(llama.cacheHitPercent, 75);
+    assert.equal(llama.slotsActive, 1);
+    assert.equal(llama.slotsTotal, 2);
+
+    const zero = res.backends.find((b) => b.model === 'ZeroTokens');
+    assert.equal(zero.cacheHitPercent, 0);
+    assert.equal(zero.slotsActive, 0);
+    assert.equal(zero.slotsTotal, 0);
+
+    const ollama = res.backends.find((b) => b.backendType === 'ollama');
+    assert.equal(ollama.modelSizeBytes, 20_000_000_000);
+    assert.equal(ollama.vramBytes, 14_000_000_000);
+    assert.equal(ollama.parameterSize, '35B');
+    assert.equal(ollama.expiresAt, '2026-12-16T18:00:00Z');
+  });
+
+  it('calcula sizeBytes em shards GGUF e manifests do Ollama', async () => {
+    const dir = await makeTempDir();
+    try {
+      const fakeHome = path.join(dir, 'home');
+      const llamaExe = path.join(fakeHome, '.unsloth', 'llama.cpp', 'llama-server.exe');
+      const ollamaExe = path.join(fakeHome, 'AppData', 'Local', 'Programs', 'Ollama', 'ollama.exe');
+      await fs.mkdir(path.dirname(llamaExe), { recursive: true });
+      await fs.mkdir(path.dirname(ollamaExe), { recursive: true });
+      await fs.writeFile(llamaExe, '', 'utf8');
+      await fs.writeFile(ollamaExe, '', 'utf8');
+
+      // Shards HF: 1000 + 2500 = 3500 bytes
+      const hfHub = path.join(fakeHome, '.cache', 'huggingface', 'hub');
+      const snapDir = path.join(hfHub, 'models--dev--ModeloShard-GGUF', 'snapshots', 's1');
+      await fs.mkdir(snapDir, { recursive: true });
+      await fs.writeFile(path.join(snapDir, 'ModeloShard-Q4_K_M-00001-of-00002.gguf'), Buffer.alloc(1000));
+      await fs.writeFile(path.join(snapDir, 'ModeloShard-Q4_K_M-00002-of-00002.gguf'), Buffer.alloc(2500));
+
+      // Manifest Ollama: 512 + 4000 + 1000 = 5512 bytes
+      const manifestPath = path.join(
+        fakeHome,
+        '.ollama',
+        'models',
+        'manifests',
+        'registry.ollama.ai',
+        'library',
+        'qwen3',
+        '4b'
+      );
+      await fs.mkdir(path.dirname(manifestPath), { recursive: true });
+      await fs.writeFile(
+        manifestPath,
+        JSON.stringify({
+          config: { size: 512 },
+          layers: [{ size: 4000 }, { size: 1000 }]
+        }),
+        'utf8'
+      );
+
+      const profiles = await loadProfiles(undefined, {
+        userHome: fakeHome,
+        env: {},
+        deps: { unslothExe: null, llamaServerExe: llamaExe, ollamaExe }
+      });
+
+      const hfProfile = profiles.find((p) => p.kind === 'llama-server');
+      const ollamaProfile = profiles.find((p) => p.kind === 'ollama');
+      assert.equal(hfProfile.sizeBytes, 3500);
+      assert.equal(ollamaProfile.sizeBytes, 5512);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('não deixa #btn-power travado em disabled após sendServerAction de desligamento mesmo com polling em andamento', async () => {
+    const htmlPath = path.resolve(TEST_DIR, '../public/index.html');
+    const html = await fs.readFile(htmlPath, 'utf8');
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch, 'tag <script> não encontrada em public/index.html');
+
+    const elements = new Map();
+    function makeEl(id) {
+      if (!elements.has(id)) {
+        elements.set(id, {
+          id,
+          value: '',
+          textContent: '',
+          innerHTML: '',
+          disabled: false,
+          className: '',
+          dataset: {},
+          style: {},
+          classList: {
+            _set: new Set(),
+            add(c) { this._set.add(c); },
+            remove(c) { this._set.delete(c); },
+            toggle(c, force) {
+              if (force === undefined) {
+                if (this._set.has(c)) this._set.delete(c);
+                else this._set.add(c);
+              } else if (force) this._set.add(c);
+              else this._set.delete(c);
+            },
+            contains(c) { return this._set.has(c); }
+          },
+          setAttribute() {},
+          addEventListener() {},
+          focus() {}
+        });
+      }
+      return elements.get(id);
+    }
+
+    let serverState = 'running';
+    let resolveInFlightStatus;
+    let statusCallCount = 0;
+
+    const fakeFetch = async (url, opts) => {
+      if (url === '/api/server/stop' && opts?.method === 'POST') {
+        serverState = 'stopped';
+        return { ok: true, status: 200, json: async () => ({ ok: true, state: 'stopped' }) };
+      }
+      if (url.startsWith('/api/status')) {
+        statusCallCount++;
+        if (statusCallCount === 2) {
+          // Simula polling anterior lento ainda em voo
+          await new Promise((r) => { resolveInFlightStatus = r; });
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            online: serverState === 'running',
+            period: '24h',
+            serverTime: Date.now(),
+            backends: [],
+            hardware: { gpu: null, ram: { usedBytes: 0, totalBytes: 1, percent: 0 } },
+            summary: { totalRequests: 0, totalTokens: 0, avgPredictedTps: 0, avgPromptTps: 0 },
+            byModel: [],
+            recentActivity: [],
+            control: {
+              state: serverState,
+              lastError: null,
+              profiles: [{ id: 'p1', label: 'Modelo Teste', sizeBytes: 4 * 1024 ** 3 }]
+            }
+          })
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const documentStub = {
+      getElementById: (id) => makeEl(id),
+      querySelectorAll: () => []
+    };
+
+    const context = {
+      document: documentStub,
+      fetch: fakeFetch,
+      Intl,
+      Date,
+      Math,
+      Number,
+      String,
+      Array,
+      Set,
+      Map,
+      JSON,
+      encodeURIComponent,
+      setInterval: () => 1,
+      clearInterval: () => {}
+    };
+
+    const exports = vm.runInNewContext(`${scriptMatch[1]}\n;({ state, fetchStatus, sendServerAction });`, context);
+    await new Promise((r) => setTimeout(r, 10));
+
+    const btnPower = makeEl('btn-power');
+    const select = makeEl('profile-select');
+    assert.equal(btnPower.textContent, 'Desligar Modelo Teste');
+    assert.equal(btnPower.disabled, false);
+
+    // Dispara polling lento (statusCallCount === 2) enquanto ainda está 'running'
+    const slowPoll = exports.fetchStatus();
+    // Executa sendServerAction('/api/server/stop') enquanto slowPoll ainda está pendente
+    const stopPromise = exports.sendServerAction('/api/server/stop', {});
+    await new Promise((r) => setTimeout(r, 10));
+    resolveInFlightStatus();
+    await Promise.all([slowPoll, stopPromise]);
+
+    assert.equal(exports.state.actionInFlight, false);
+    assert.equal(exports.state.controlState, 'stopped');
+    assert.equal(btnPower.disabled, false);
+    assert.equal(select.disabled, false);
+    assert.match(btnPower.textContent, /^Ligar Modelo Teste \(4 GB\)$/);
   });
 });

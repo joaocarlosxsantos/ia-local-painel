@@ -283,7 +283,9 @@ export async function createMonitorApp(options = {}) {
             lastError: controller.getLastError(),
             canToggleTerminal: consoleState.available,
             terminalVisible: consoleState.visible,
-            profiles: activeProfiles.map(({ id, label }) => ({ id, label }))
+            profiles: activeProfiles.map(({ id, label, sizeBytes }) =>
+              Number.isFinite(sizeBytes) && sizeBytes > 0 ? { id, label, sizeBytes } : { id, label }
+            )
           }
         });
 

@@ -29,6 +29,16 @@ function stripGgufOrShard(fileName) {
   return fileName.replace(/\.gguf$/i, '');
 }
 
+async function safeFileSize(filePath, fsImpl = fs) {
+  if (!filePath) return 0;
+  try {
+    const st = await fsImpl.stat(filePath);
+    return st.isFile() && Number.isFinite(st.size) && st.size > 0 ? st.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
 async function isFile(filePath, fsImpl = fs) {
   if (!filePath) return false;
   try {
@@ -179,8 +189,10 @@ export function groupGgufFiles(entries) {
 
     const shardMatch = entry.fileName.match(SHARD_RE);
     const shardIndex = shardMatch ? Number.parseInt(shardMatch[1], 10) : 0;
+    const entrySize = Number.isFinite(entry.sizeBytes) && entry.sizeBytes > 0 ? entry.sizeBytes : 0;
 
     const existing = groups.get(baseKey);
+    const totalSizeBytes = (existing?.sizeBytes || 0) + entrySize;
     if (
       !existing ||
       shardIndex < existing.shardIndex ||
@@ -190,8 +202,11 @@ export function groupGgufFiles(entries) {
         filePath: entry.filePath,
         fileName: entry.fileName,
         variant,
-        shardIndex
+        shardIndex,
+        sizeBytes: totalSizeBytes
       });
+    } else {
+      existing.sizeBytes = totalSizeBytes;
     }
   }
 
@@ -276,16 +291,19 @@ export async function discoverHuggingFaceProfiles(options = {}) {
     for (const sEnt of snapEntries) {
       const fullPath = path.join(snapshotDir, sEnt.name);
       if ((await isEntryFile(sEnt, fullPath, fsImpl)) && /\.gguf$/i.test(sEnt.name)) {
-        ggufEntries.push({ filePath: fullPath, fileName: sEnt.name });
+        const sizeBytes = await safeFileSize(fullPath, fsImpl);
+        ggufEntries.push({ filePath: fullPath, fileName: sEnt.name, sizeBytes });
       } else if (await isEntryDir(sEnt, fullPath, fsImpl)) {
         const subEntries = await safeReadDir(fullPath, fsImpl);
         for (const sub of subEntries) {
           const subPath = path.join(fullPath, sub.name);
           if ((await isEntryFile(sub, subPath, fsImpl)) && /\.gguf$/i.test(sub.name)) {
+            const sizeBytes = await safeFileSize(subPath, fsImpl);
             ggufEntries.push({
               filePath: subPath,
               fileName: sub.name,
-              subdirVariant: sEnt.name
+              subdirVariant: sEnt.name,
+              sizeBytes
             });
           }
         }
@@ -305,6 +323,7 @@ export async function discoverHuggingFaceProfiles(options = {}) {
           id: `auto-unsloth-${slugifyId(hfModel)}-${slugifyId(item.variant)}`,
           kind: 'llama-server',
           label: `${repoClean}${variantSuffix} · Unsloth`,
+          ...(item.sizeBytes > 0 ? { sizeBytes: item.sizeBytes } : {}),
           executable: runtimes.unslothExe,
           args: [
             'run',
@@ -324,6 +343,7 @@ export async function discoverHuggingFaceProfiles(options = {}) {
           id: `auto-llamacpp-${slugifyId(hfModel)}-${slugifyId(item.variant)}`,
           kind: 'llama-server',
           label: `${repoClean}${variantSuffix} · llama.cpp`,
+          ...(item.sizeBytes > 0 ? { sizeBytes: item.sizeBytes } : {}),
           executable: runtimes.llamaServerExe,
           args: ['-m', item.filePath, '-c', '32768', '--port', '8888', '--metrics'],
           _dedupeKey: `hf:${hfModel.toLowerCase()}+${(item.variant || '').toLowerCase()}`
@@ -361,6 +381,22 @@ function parseOllamaManifestRef(relPosixPath) {
   return null;
 }
 
+async function readOllamaManifestSize(filePath, fsImpl = fs) {
+  try {
+    const raw = await fsImpl.readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    let total = Number(parsed?.config?.size) || 0;
+    if (Array.isArray(parsed?.layers)) {
+      for (const layer of parsed.layers) {
+        total += Number(layer?.size) || 0;
+      }
+    }
+    return Number.isFinite(total) && total > 0 ? total : 0;
+  } catch {
+    return 0;
+  }
+}
+
 async function collectManifestFiles(rootDir, currentDir, fsImpl, out) {
   const entries = await safeReadDir(currentDir, fsImpl);
   for (const ent of entries) {
@@ -369,7 +405,7 @@ async function collectManifestFiles(rootDir, currentDir, fsImpl, out) {
       await collectManifestFiles(rootDir, full, fsImpl, out);
     } else if (await isEntryFile(ent, full, fsImpl)) {
       const rel = path.relative(rootDir, full).replace(/\\/g, '/');
-      out.push(rel);
+      out.push({ rel, fullPath: full });
     }
   }
 }
@@ -395,17 +431,19 @@ export async function discoverOllamaProfiles(options = {}) {
 
   const relFiles = [];
   await collectManifestFiles(manifestsDir, manifestsDir, fsImpl, relFiles);
-  relFiles.sort((a, b) => a.localeCompare(b));
+  relFiles.sort((a, b) => a.rel.localeCompare(b.rel));
 
   const profiles = [];
-  for (const rel of relFiles) {
-    const modelRef = parseOllamaManifestRef(rel);
+  for (const entry of relFiles) {
+    const modelRef = parseOllamaManifestRef(entry.rel);
     if (!modelRef) continue;
+    const sizeBytes = await readOllamaManifestSize(entry.fullPath, fsImpl);
     profiles.push({
       id: `auto-ollama-${slugifyId(modelRef)}`,
       kind: 'ollama',
       model: modelRef,
       label: `${modelRef} · Ollama`,
+      ...(sizeBytes > 0 ? { sizeBytes } : {}),
       executable: runtimes.ollamaExe,
       args: ['serve'],
       _dedupeKey: `ollama:${modelRef.toLowerCase()}`
@@ -421,7 +459,8 @@ async function scanGgufDir(dirPath, depth, maxDepth, fsImpl, out) {
   for (const ent of entries) {
     const full = path.join(dirPath, ent.name);
     if ((await isEntryFile(ent, full, fsImpl)) && /\.gguf$/i.test(ent.name)) {
-      out.push({ filePath: full, fileName: ent.name });
+      const sizeBytes = await safeFileSize(full, fsImpl);
+      out.push({ filePath: full, fileName: ent.name, sizeBytes });
     } else if ((await isEntryDir(ent, full, fsImpl)) && depth < maxDepth) {
       await scanGgufDir(full, depth + 1, maxDepth, fsImpl, out);
     }
@@ -475,6 +514,7 @@ export async function discoverExtraDirProfiles(options = {}) {
           id: `auto-gguf-${slugifyId(baseName)}-${slugifyId(item.variant)}`,
           kind: 'llama-server',
           label: `${baseName}${variantSuffix} · llama.cpp`,
+          ...(item.sizeBytes > 0 ? { sizeBytes: item.sizeBytes } : {}),
           executable: runtimes.llamaServerExe,
           args: ['-m', item.filePath, '-c', '32768', '--port', '8888', '--metrics']
         });
@@ -483,6 +523,7 @@ export async function discoverExtraDirProfiles(options = {}) {
           id: `auto-gguf-${slugifyId(baseName)}-${slugifyId(item.variant)}`,
           kind: 'llama-server',
           label: `${baseName}${variantSuffix} · Unsloth`,
+          ...(item.sizeBytes > 0 ? { sizeBytes: item.sizeBytes } : {}),
           executable: runtimes.unslothExe,
           args: ['run', '--model', item.filePath, '--max-seq-length', '32768', '-p', '8888', '--disable-tools']
         });
@@ -563,6 +604,7 @@ function parseExplicitProfiles(parsed, userHome) {
       id: p.id.trim(),
       kind: p.kind === 'ollama' ? 'ollama' : 'llama-server',
       ...(p.model ? { model: p.model.trim() } : {}),
+      ...(Number.isFinite(p.sizeBytes) && p.sizeBytes > 0 ? { sizeBytes: p.sizeBytes } : {}),
       label: p.label.trim() || p.id.trim(),
       executable: expandUserProfileVar((p.executable || 'ollama').trim(), userHome),
       args: Array.isArray(p.args)

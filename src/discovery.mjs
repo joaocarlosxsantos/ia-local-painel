@@ -194,6 +194,17 @@ export async function collectBackendsAndHardware(deps = {}) {
       const promptSeconds = metrics['llamacpp:prompt_seconds_total'] || 0;
       const predictedSeconds = metrics['llamacpp:tokens_predicted_seconds_total'] || 0;
 
+      // No Prometheus do llama.cpp, prompt_tokens_total contabiliza tokens avaliados (não cacheados)
+      // e prompt_tokens_cached_total contabiliza tokens reaproveitados do KV cache; o total visto é a soma dos dois.
+      const totalPromptSeen = promptTokens + cachedTokens;
+      const cacheHitPercent =
+        totalPromptSeen > 0
+          ? Math.min(100, Number(((cachedTokens / totalPromptSeen) * 100).toFixed(1)))
+          : 0;
+
+      const slotsActive = slots.filter((s) => s.is_processing).length;
+      const slotsTotal = slots.length;
+
       // Taxa instantânea ou média da sessão
       const instantPromptTps = metrics['llamacpp:prompt_tokens_seconds'] || 0;
       const instantPredictedTps = metrics['llamacpp:predicted_tokens_seconds'] || 0;
@@ -216,14 +227,17 @@ export async function collectBackendsAndHardware(deps = {}) {
         predictedTps: instantPredictedTps > 0 ? Number(instantPredictedTps.toFixed(1)) : sessionPredictedTps,
         instantPromptTps: Number(instantPromptTps.toFixed(1)),
         instantPredictedTps: Number(instantPredictedTps.toFixed(1)),
-        requestsProcessing: metrics['llamacpp:requests_processing'] ?? slots.filter((s) => s.is_processing).length,
+        requestsProcessing: metrics['llamacpp:requests_processing'] ?? slotsActive,
         requestsDeferred: metrics['llamacpp:requests_deferred'] || 0,
         sessionPromptTokens: promptTokens,
         sessionCachedTokens: cachedTokens,
+        cacheHitPercent,
         sessionPredictedTokens: predictedTokens,
         sessionTotalTokens: promptTokens + predictedTokens,
         promptSeconds,
         predictedSeconds,
+        slotsActive,
+        slotsTotal,
         observedTaskIds: slots.map((s) => s.id_task).filter((id) => id > 0),
         slots
       };
@@ -238,6 +252,16 @@ export async function collectBackendsAndHardware(deps = {}) {
       const modelName = String(m?.name || m?.model || 'ollama-model');
       const quant = m?.details?.quantization_level || parseQuantizationFromPath(modelName);
       const ctxLen = Number(m?.context_length) || 0;
+      const rawSize = Number(m?.size);
+      const rawVram = Number(m?.size_vram);
+      const modelSizeBytes = Number.isFinite(rawSize) && rawSize > 0 ? rawSize : 0;
+      const vramBytes = Number.isFinite(rawVram) && rawVram >= 0 ? rawVram : 0;
+      const parameterSize =
+        typeof m?.details?.parameter_size === 'string' && m.details.parameter_size.trim()
+          ? m.details.parameter_size.trim()
+          : null;
+      const expiresAt =
+        typeof m?.expires_at === 'string' && m.expires_at.trim() ? m.expires_at.trim() : null;
       backends.push({
         instanceKey: `ollama:11434:${modelName}`,
         backendType: 'ollama',
@@ -246,6 +270,10 @@ export async function collectBackendsAndHardware(deps = {}) {
         statusText: 'ok',
         model: modelName,
         quantization: quant,
+        parameterSize,
+        modelSizeBytes,
+        vramBytes,
+        expiresAt,
         contextSize: ctxLen,
         contextUsed: 0,
         contextPercent: 0,
@@ -257,10 +285,13 @@ export async function collectBackendsAndHardware(deps = {}) {
         requestsDeferred: 0,
         sessionPromptTokens: 0,
         sessionCachedTokens: 0,
+        cacheHitPercent: 0,
         sessionPredictedTokens: 0,
         sessionTotalTokens: 0,
         promptSeconds: 0,
         predictedSeconds: 0,
+        slotsActive: 0,
+        slotsTotal: 0,
         observedTaskIds: [],
         slots: []
       });
