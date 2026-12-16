@@ -2,12 +2,15 @@ import { execFile } from 'node:child_process';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { formatCommandForTerminal } from './profiles.mjs';
 
 const execFileAsync = promisify(execFile);
-const TERMINAL_TITLE = 'servidor IA local (Unsloth)';
 const UNSLOTH_PORT = 8888;
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const LAUNCH_SCRIPT = path.resolve(__dirname, '../scripts/launch-hidden-console.ps1');
+const TOGGLE_SCRIPT = path.resolve(__dirname, '../scripts/toggle-console.ps1');
 
 function extractExePath(proc) {
   if (proc.ExecutablePath && typeof proc.ExecutablePath === 'string') {
@@ -32,7 +35,7 @@ function normalizeWinPath(p) {
  * Seleciona apenas processos pertencentes ao servidor Unsloth/llama.cpp do usuário.
  * Nunca seleciona python.exe genérico, Ollama, node do painel ou shell pai.
  *
- * @param {Array<{ ProcessId: number, Name: string, ExecutablePath?: string, CommandLine?: string }>} processes
+ * @param {Array<{ ProcessId: number, ParentProcessId?: number, Name: string, ExecutablePath?: string, CommandLine?: string }>} processes
  * @param {string} [userHome]
  * @param {number} [currentPid]
  * @param {number} [parentPid]
@@ -68,10 +71,53 @@ export function selectProcessesToKill(
   return { unslothPids, llamaPids };
 }
 
+/**
+ * Acha na árvore de processos viva o PID do processo dono do console oculto
+ * (unsloth.exe sob .unsloth\ ligado a um conhost.exe).
+ * Retorna null se não houver conhost.exe dedicado na árvore (ex.: servidor externo).
+ *
+ * @param {Array<{ ProcessId: number, ParentProcessId?: number, Name: string, ExecutablePath?: string, CommandLine?: string }>} processes
+ * @param {string} [userHome]
+ * @returns {number | null}
+ */
+export function findControlledConsolePid(processes, userHome = os.homedir()) {
+  const unslothPrefix = normalizeWinPath(path.win32.join(userHome, '.unsloth')) + '\\';
+  const conhostPids = new Set();
+  const conhostParents = new Map();
+
+  for (const proc of processes || []) {
+    const pid = Number(proc?.ProcessId);
+    const name = String(proc?.Name || '').toLowerCase();
+    if (name === 'conhost.exe' && Number.isInteger(pid) && pid > 0) {
+      conhostPids.add(pid);
+      conhostParents.set(pid, Number(proc?.ParentProcessId) || 0);
+    }
+  }
+
+  if (conhostPids.size === 0) return null;
+
+  for (const proc of processes || []) {
+    const pid = Number(proc?.ProcessId);
+    const ppid = Number(proc?.ParentProcessId) || 0;
+    const name = String(proc?.Name || '').toLowerCase();
+    const exePath = normalizeWinPath(extractExePath(proc));
+    if (name === 'unsloth.exe' && Number.isInteger(pid) && pid > 0 && exePath.startsWith(unslothPrefix)) {
+      if (conhostPids.has(ppid)) {
+        return pid;
+      }
+      for (const [, chParent] of conhostParents.entries()) {
+        if (chParent === pid) return pid;
+      }
+    }
+  }
+
+  return null;
+}
+
 export async function defaultListTargetProcesses() {
   try {
     const psCmd =
-      "Get-CimInstance Win32_Process -Filter \"name='unsloth.exe' or name='llama-server.exe'\" | Select-Object ProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
+      "Get-CimInstance Win32_Process -Filter \"name='unsloth.exe' or name='llama-server.exe' or name='conhost.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
     const { stdout } = await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psCmd],
@@ -111,29 +157,49 @@ export async function defaultIsPortOccupied(port = UNSLOTH_PORT, host = '127.0.0
   });
 }
 
-export function getOrcaFallbackPath(userHome = os.homedir(), localAppData = process.env.LOCALAPPDATA) {
-  const base = localAppData || path.win32.join(userHome, 'AppData', 'Local');
-  return path.win32.join(base, 'Programs', 'orca', 'resources', 'bin', 'orca.exe');
+export async function defaultLaunchHiddenConsole(profile) {
+  const argsBase64 = Buffer.from(JSON.stringify(profile.args || []), 'utf8').toString('base64');
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      LAUNCH_SCRIPT,
+      '-Executable',
+      profile.executable,
+      '-ArgsBase64',
+      argsBase64
+    ],
+    { timeout: 10000, windowsHide: true, maxBuffer: 1024 * 1024 }
+  );
+  const parsed = JSON.parse(stdout.trim());
+  if (!parsed?.ok) {
+    throw new Error('Falha ao iniciar console oculto.');
+  }
+  return parsed;
 }
 
-export async function defaultExecOrca(args) {
-  const candidates = ['orca', getOrcaFallbackPath()];
-  let lastErr;
-  for (const bin of candidates) {
-    try {
-      const { stdout } = await execFileAsync(bin, args, {
-        timeout: 10000,
-        windowsHide: true,
-        maxBuffer: 1024 * 1024
-      });
-      return stdout;
-    } catch (err) {
-      lastErr = err;
-      if (err && err.code === 'ENOENT') continue;
-      throw err;
-    }
-  }
-  throw lastErr;
+export async function defaultControlConsoleWindow(pid, action = 'toggle') {
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      TOGGLE_SCRIPT,
+      '-TargetPid',
+      String(pid),
+      '-Action',
+      action
+    ],
+    { timeout: 6000, windowsHide: true, maxBuffer: 1024 * 1024 }
+  );
+  return JSON.parse(stdout.trim());
 }
 
 function delay(ms) {
@@ -142,11 +208,11 @@ function delay(ms) {
 
 export function createServerController(options = {}) {
   const userHome = options.userHome || os.homedir();
-  const worktreePath = options.worktreePath || process.cwd();
   const listProcesses = options.listTargetProcesses || defaultListTargetProcesses;
   const killPid = options.killPid || defaultTaskKill;
   const isPortOccupied = options.isPortOccupied || defaultIsPortOccupied;
-  const execOrca = options.execOrca || defaultExecOrca;
+  const launchHiddenConsole = options.launchHiddenConsole || defaultLaunchHiddenConsole;
+  const controlConsoleWindow = options.controlConsoleWindow || defaultControlConsoleWindow;
   const startTimeoutMs = options.startTimeoutMs ?? 90000;
   const checkIsOnline = options.checkIsOnline || (async () => false);
 
@@ -262,45 +328,7 @@ export function createServerController(options = {}) {
     lastError = null;
 
     try {
-      const cmdText = formatCommandForTerminal(profile);
-      const listOut = await execOrca([
-        'terminal',
-        'list',
-        '--worktree',
-        `path:${worktreePath}`,
-        '--json'
-      ]);
-      const listJson = JSON.parse(listOut);
-      const terminals = listJson?.result?.terminals || [];
-      const existingTerm = terminals.find(
-        (t) => t && t.title === TERMINAL_TITLE && t.connected && t.writable
-      );
-
-      if (existingTerm) {
-        await execOrca([
-          'terminal',
-          'send',
-          '--terminal',
-          existingTerm.handle,
-          '--text',
-          cmdText,
-          '--enter',
-          '--json'
-        ]);
-      } else {
-        await execOrca([
-          'terminal',
-          'create',
-          '--worktree',
-          `path:${worktreePath}`,
-          '--title',
-          TERMINAL_TITLE,
-          '--command',
-          cmdText,
-          '--keep-open',
-          '--json'
-        ]);
-      }
+      await launchHiddenConsole(profile);
 
       // Monitora em background até ficar online ou expirar o prazo
       const deadline = Date.now() + startTimeoutMs;
@@ -331,23 +359,54 @@ export function createServerController(options = {}) {
       return { ok: true, state: 'starting' };
     } catch (err) {
       transitionState = null;
-      const msg = String(err?.message || '').toLowerCase();
-      if (err?.code === 'ENOENT') {
-        lastError = 'Executável do Orca não encontrado. Verifique se o Orca está instalado.';
-      } else if (msg.includes('connect') || msg.includes('daemon') || msg.includes('socket') || msg.includes('pipe')) {
-        lastError = 'Orca não está acessível no momento. Abra o Orca antes de ligar o servidor de IA.';
-      } else {
-        lastError = 'Não foi possível iniciar o servidor pelo terminal do Orca.';
-      }
+      lastError = 'Não foi possível iniciar o servidor em console oculto no Windows.';
       const wrapped = new Error(lastError);
       wrapped.statusCode = 502;
       throw wrapped;
     }
   }
 
+  async function getConsoleState() {
+    const procs = await listProcesses();
+    const pid = findControlledConsolePid(procs, userHome);
+    if (!pid) return { available: false, visible: false };
+    try {
+      const res = await controlConsoleWindow(pid, 'status');
+      return {
+        available: Boolean(res?.found),
+        visible: Boolean(res?.visible)
+      };
+    } catch {
+      return { available: false, visible: false };
+    }
+  }
+
+  async function toggleConsole(action = 'toggle') {
+    const procs = await listProcesses();
+    const pid = findControlledConsolePid(procs, userHome);
+    if (!pid) {
+      const err = new Error('Terminal oculto controlado pelo painel não encontrado.');
+      err.statusCode = 404;
+      throw err;
+    }
+    const res = await controlConsoleWindow(pid, action);
+    if (!res?.found) {
+      const err = new Error('Janela do terminal do servidor não encontrada.');
+      err.statusCode = 404;
+      throw err;
+    }
+    return {
+      ok: true,
+      available: true,
+      visible: Boolean(res.visible)
+    };
+  }
+
   return {
     startServer,
     stopServer,
+    getConsoleState,
+    toggleConsole,
     getControlState,
     getLastError: () => lastError,
     close: clearStartMonitor

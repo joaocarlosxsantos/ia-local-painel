@@ -76,22 +76,3 @@ export async function loadProfiles(configPath, userHome = os.homedir()) {
     return getDefaultProfiles(userHome);
   }
 }
-
-/**
- * Monta string de comando segura a partir de executable + args, sem aspas aninhadas.
- * @param {{ executable: string, args: string[] }} profile
- * @returns {string}
- */
-export function formatCommandForTerminal(profile) {
-  const quoteIfNeeded = (token) => {
-    if (/[\s"&|<>^;()]/.test(token)) {
-      return `'${token.replace(/'/g, "''")}'`;
-    }
-    return token;
-  };
-
-  const exe = quoteIfNeeded(profile.executable);
-  const needsCallOp = exe.startsWith("'");
-  const parts = [needsCallOp ? `& ${exe}` : exe, ...profile.args.map(quoteIfNeeded)];
-  return parts.join(' ');
-}

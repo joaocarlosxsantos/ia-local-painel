@@ -220,13 +220,23 @@ export async function createMonitorApp(options = {}) {
         const anyLlamaOnline = latestSnapshot.backends.some(
           (b) => b.backendType === 'llama-server' && b.online
         );
+        const consoleState = await controller.getConsoleState();
+        const backendsWithTerminal = latestSnapshot.backends.map((b) =>
+          b.backendType === 'llama-server' && consoleState.available
+            ? {
+                ...b,
+                canToggleTerminal: true,
+                terminalVisible: consoleState.visible
+              }
+            : b
+        );
 
         const body = JSON.stringify({
           serverTime: Date.now(),
           lastPollAt: latestSnapshot.lastPollAt,
           online: anyOnline,
           period,
-          backends: latestSnapshot.backends,
+          backends: backendsWithTerminal,
           hardware: latestSnapshot.hardware,
           summary: historyData.summary,
           byModel: historyData.byModel,
@@ -234,6 +244,8 @@ export async function createMonitorApp(options = {}) {
           control: {
             state: controller.getControlState(anyLlamaOnline),
             lastError: controller.getLastError(),
+            canToggleTerminal: consoleState.available,
+            terminalVisible: consoleState.visible,
             profiles: profiles.map(({ id, label }) => ({ id, label }))
           }
         });
@@ -247,7 +259,11 @@ export async function createMonitorApp(options = {}) {
         return;
       }
 
-      if (url.pathname === '/api/server/start' || url.pathname === '/api/server/stop') {
+      if (
+        url.pathname === '/api/server/start' ||
+        url.pathname === '/api/server/stop' ||
+        url.pathname === '/api/server/terminal'
+      ) {
         if (req.method !== 'POST') {
           res.writeHead(405, {
             'Content-Type': 'application/json; charset=utf-8',
@@ -270,10 +286,18 @@ export async function createMonitorApp(options = {}) {
         try {
           if (url.pathname === '/api/server/start') {
             const payload = await readJsonBody(req);
-            const requestedId = typeof payload.profileId === 'string' ? payload.profileId.trim() : '';
-            const selectedProfile = requestedId
-              ? profiles.find((p) => p.id === requestedId)
-              : profiles[0];
+            let selectedProfile = profiles[0];
+            if ('profileId' in payload && payload.profileId !== undefined) {
+              if (typeof payload.profileId !== 'string' || payload.profileId.trim() === '') {
+                res.writeHead(400, {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'X-Content-Type-Options': 'nosniff'
+                });
+                res.end(JSON.stringify({ ok: false, error: 'Perfil de modelo desconhecido.' }));
+                return;
+              }
+              selectedProfile = profiles.find((p) => p.id === payload.profileId.trim());
+            }
 
             if (!selectedProfile) {
               res.writeHead(400, {
@@ -290,6 +314,29 @@ export async function createMonitorApp(options = {}) {
               'X-Content-Type-Options': 'nosniff'
             });
             res.end(JSON.stringify({ ok: true, state: result.state }));
+            return;
+          }
+
+          if (url.pathname === '/api/server/terminal') {
+            const payload = await readJsonBody(req);
+            if ('id' in payload && payload.id !== undefined) {
+              if (typeof payload.id !== 'string' || payload.id.trim() === '') {
+                res.writeHead(400, {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'X-Content-Type-Options': 'nosniff'
+                });
+                res.end(JSON.stringify({ ok: false, error: 'Identificador inválido.' }));
+                return;
+              }
+            }
+            const action =
+              payload.action === 'show' || payload.action === 'hide' ? payload.action : 'toggle';
+            const result = await controller.toggleConsole(action);
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Content-Type-Options': 'nosniff'
+            });
+            res.end(JSON.stringify({ ok: true, visible: result.visible }));
             return;
           }
 

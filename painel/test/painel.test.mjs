@@ -7,9 +7,12 @@ import path from 'node:path';
 
 import { parsePrometheusMetrics, parseLlamaCmdLine, parseQuantizationFromPath } from '../src/metrics.mjs';
 import { HistoryStore } from '../src/history.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createMonitorApp, isAllowedHost } from '../src/server.mjs';
-import { selectProcessesToKill } from '../src/control.mjs';
-import { formatCommandForTerminal } from '../src/profiles.mjs';
+import { selectProcessesToKill, findControlledConsolePid } from '../src/control.mjs';
+
+const execFileAsync = promisify(execFile);
 
 async function makeTempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'ia-local-test-'));
@@ -488,9 +491,9 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
       controlDeps: {
         isPortOccupied: async () => false,
         listTargetProcesses: async () => [],
-        execOrca: async () => {
+        launchHiddenConsole: async () => {
           startCalls++;
-          return JSON.stringify({ ok: true, result: { terminals: [] } });
+          return { ok: true, conhostPid: 999 };
         }
       }
     });
@@ -571,22 +574,24 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
           await stopGate;
           killed = true;
         },
-        execOrca: async () => JSON.stringify({ ok: true, result: { terminals: [] } })
+        launchHiddenConsole: async () => ({ ok: true, conhostPid: 999 })
       }
     });
 
     try {
-      // Perfil desconhecido
-      const badProfileRes = await fetch(`${app.url}/api/server/start`, {
-        method: 'POST',
-        headers: {
-          Origin: app.url,
-          'X-Painel-Acao': '1',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ profileId: 'inexistente' })
-      });
-      assert.equal(badProfileRes.status, 400);
+      // Perfil desconhecido e profileId não-string devem retornar 400
+      for (const badId of ['inexistente', 123, null, {}, '']) {
+        const badProfileRes = await fetch(`${app.url}/api/server/start`, {
+          method: 'POST',
+          headers: {
+            Origin: app.url,
+            'X-Painel-Acao': '1',
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ profileId: badId })
+        });
+        assert.equal(badProfileRes.status, 400, `Esperado 400 para profileId=${JSON.stringify(badId)}`);
+      }
 
       // Porta 8888 ocupada recusa ligar
       portBusy = true;
@@ -631,15 +636,89 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
     }
   });
 
-  it('formata comando para terminal sem aspas aninhadas quando não há espaços', () => {
-    const cmd = formatCommandForTerminal({
-      executable: 'C:\\Users\\joaoc\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe',
-      args: ['run', '--model', 'unsloth/Qwen4-35B-A3B-GGUF', '-p', '8888']
+  it('identifica conhost.exe controlado pelo painel e protege /api/server/terminal com CSRF', async () => {
+    const fakeHome = 'C:\\Users\\dono';
+    const controlledProcs = [
+      { ProcessId: 4000, ParentProcessId: 100, Name: 'conhost.exe' },
+      {
+        ProcessId: 4001,
+        ParentProcessId: 4000,
+        Name: 'unsloth.exe',
+        ExecutablePath: 'C:\\Users\\dono\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe'
+      }
+    ];
+    assert.equal(findControlledConsolePid(controlledProcs, fakeHome), 4001);
+
+    const externalProcs = [
+      {
+        ProcessId: 5001,
+        ParentProcessId: 999,
+        Name: 'unsloth.exe',
+        ExecutablePath: 'C:\\Users\\dono\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe'
+      }
+    ];
+    assert.equal(findControlledConsolePid(externalProcs, fakeHome), null);
+
+    const dir = await makeTempDir();
+    let visible = false;
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath: path.join(dir, 'history.json'),
+      discoveryDeps: {
+        listLlamaProcesses: async () => [],
+        fetchFn: async () => ({ ok: false, status: 404 }),
+        getGpuInfo: async () => null
+      },
+      controlDeps: {
+        userHome: fakeHome,
+        listTargetProcesses: async () => controlledProcs,
+        controlConsoleWindow: async (pid, action) => {
+          assert.equal(pid, 4001);
+          if (action === 'toggle') visible = !visible;
+          return { ok: true, found: true, visible };
+        }
+      }
     });
-    assert.equal(
-      cmd,
-      'C:\\Users\\joaoc\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe run --model unsloth/Qwen4-35B-A3B-GGUF -p 8888'
+
+    try {
+      const getRes = await fetch(`${app.url}/api/server/terminal`);
+      assert.equal(getRes.status, 405);
+
+      const csrfRes = await fetch(`${app.url}/api/server/terminal`, {
+        method: 'POST',
+        headers: { Origin: 'http://evil.local', 'X-Painel-Acao': '1' }
+      });
+      assert.equal(csrfRes.status, 403);
+
+      const okRes = await fetch(`${app.url}/api/server/terminal`, {
+        method: 'POST',
+        headers: {
+          Origin: app.url,
+          'X-Painel-Acao': '1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ id: 'llama-server:63303:Qwen4', action: 'toggle' })
+      });
+      assert.equal(okRes.status, 200);
+      const data = await okRes.json();
+      assert.equal(data.ok, true);
+      assert.equal(data.visible, true);
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('escapa aspas duplas ao gerar .vbs de início no Windows (sem injeção)', async () => {
+    const installerPath = path.resolve('painel/instalar-inicio-windows.ps1');
+    const psCmd = `. '${installerPath.replace(/'/g, "''")}'; ConvertTo-VbsStartupContent -NodeExe 'C:\\Program Files\\nodejs\\node.exe' -ServerScript 'C:\\pasta"teste\\server.mjs'`;
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCmd],
+      { windowsHide: true }
     );
+    assert.ok(stdout.includes('""C:\\pasta""teste\\server.mjs""'));
   });
 
   it('serve /favicon.svg com Content-Type image/svg+xml e conteúdo SVG válido', async () => {

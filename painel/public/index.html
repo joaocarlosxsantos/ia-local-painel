@@ -222,6 +222,22 @@
       color: var(--text);
     }
 
+    .backend-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .btn-terminal-toggle {
+      padding: 4px 10px;
+      min-height: 30px;
+      font-size: 0.78rem;
+      border-color: var(--border);
+      background: var(--surface-alt);
+    }
+    .btn-terminal-toggle:hover { border-color: var(--accent); }
+
     .confirm-actions {
       display: flex;
       flex-wrap: wrap;
@@ -653,6 +669,10 @@
         const ctxSize = b.contextSize > 0 ? fmtNum.format(b.contextSize) : '—';
         const ctxPct = Math.min(100, Math.max(0, Number(b.contextPercent) || 0));
 
+        const termBtn = b.canToggleTerminal
+          ? `<button type="button" class="btn-terminal-toggle" data-action="toggle-terminal" data-id="${escapeHtml(b.instanceKey)}" aria-pressed="${b.terminalVisible ? 'true' : 'false'}">${b.terminalVisible ? 'Esconder terminal' : 'Ver terminal'}</button>`
+          : '';
+
         return `
           <article class="backend-card">
             <div class="backend-head">
@@ -664,10 +684,13 @@
                   <span class="chip">porta ${escapeHtml(b.port)}</span>
                 </div>
               </div>
-              <span class="badge ${statusCls}">
-                <span class="dot" aria-hidden="true"></span>
-                <span>${statusLbl}</span>
-              </span>
+              <div class="backend-actions">
+                ${termBtn}
+                <span class="badge ${statusCls}">
+                  <span class="dot" aria-hidden="true"></span>
+                  <span>${statusLbl}</span>
+                </span>
+              </div>
             </div>
 
             <div class="metrics-mini">
@@ -995,6 +1018,13 @@
       state.controlState = 'stopping';
       updateControlUI({ state: 'stopping', profiles: [] });
       sendServerAction('/api/server/stop', {});
+    });
+
+    document.getElementById('live-container').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action="toggle-terminal"]');
+      if (!btn || state.actionInFlight) return;
+      const id = btn.dataset.id;
+      sendServerAction('/api/server/terminal', id ? { id, action: 'toggle' } : { action: 'toggle' });
     });
 
     fetchStatus();
