@@ -1,0 +1,847 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Monitoramento IA Local</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+
+      --bg-light: #f6f7f9;
+      --bg-dark: #0d1117;
+      --surface-light: #ffffff;
+      --surface-dark: #161b22;
+      --surface-alt-light: #eef1f5;
+      --surface-alt-dark: #1f2630;
+      --border-light: #d8dee6;
+      --border-dark: #2d3643;
+      --text-light: #18202c;
+      --text-dark: #e6edf3;
+      --muted-light: #57606a;
+      --muted-dark: #8b949e;
+      --accent-light: #0969da;
+      --accent-dark: #58a6ff;
+      --ok-light: #1a7f37;
+      --ok-dark: #3fb950;
+      --warn-light: #9a6700;
+      --warn-dark: #d29922;
+      --err-light: #cf222e;
+      --err-dark: #f85149;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --ok: var(--ok-light);
+      --warn: var(--warn-light);
+      --err: var(--err-light);
+      --radius: 10px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --ok: var(--ok-dark);
+        --warn: var(--warn-dark);
+        --err: var(--err-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --warn: light-dark(var(--warn-light), var(--warn-dark));
+        --err: light-dark(var(--err-light), var(--err-dark));
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 16px;
+      display: grid;
+      gap: 16px;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+    }
+
+    .title-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .badge.online .dot { background: var(--ok); }
+    .badge.offline .dot { background: var(--err); }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      padding: 6px 12px;
+      min-height: 36px;
+      border-radius: 6px;
+      font-size: 0.875rem;
+      font-weight: 500;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+
+    button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .segmented button[aria-pressed="true"] {
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .btn-secondary {
+      border-color: var(--border);
+      background: var(--surface-alt);
+    }
+    .btn-secondary:hover { border-color: var(--accent); }
+
+    .banner {
+      padding: 12px 16px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.9rem;
+    }
+    .banner.warn { border-color: var(--warn); }
+    .banner.error { border-color: var(--err); }
+    .hidden { display: none !important; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      min-width: 0;
+    }
+
+    .card-label {
+      font-size: 0.8125rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .card-value {
+      font-size: 1.5rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+    }
+
+    .card-sub {
+      margin-top: 4px;
+      font-size: 0.8125rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 650;
+    }
+
+    .live-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 12px;
+    }
+
+    .backend-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: grid;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .backend-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .backend-title {
+      font-weight: 650;
+      font-size: 0.95rem;
+      overflow-wrap: anywhere;
+    }
+
+    .meta-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+
+    .chip {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .metrics-mini {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      font-size: 0.84rem;
+    }
+
+    .metrics-mini div {
+      background: var(--surface-alt);
+      padding: 8px 10px;
+      border-radius: 7px;
+    }
+
+    .metrics-mini span.lbl {
+      display: block;
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .metrics-mini strong {
+      font-variant-numeric: tabular-nums;
+      font-size: 0.95rem;
+    }
+
+    .progress-wrap {
+      display: grid;
+      gap: 4px;
+      font-size: 0.8rem;
+    }
+
+    .progress-row {
+      display: flex;
+      justify-content: space-between;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-bar {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      width: 0%;
+      transition: width 200ms ease;
+    }
+
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(440px, 70vh);
+      container-type: inline-size;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--surface);
+    }
+
+    .table-wrapper:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.875rem;
+    }
+
+    thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      background: var(--surface-alt);
+    }
+
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+
+    th {
+      font-weight: 600;
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+
+    tbody tr:last-child td,
+    tbody tr:last-child th {
+      border-bottom: none;
+    }
+
+    tbody th {
+      font-weight: 600;
+      color: var(--text);
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    @container (width < 600px) {
+      table, thead, tbody, tr, th, td {
+        display: block;
+      }
+      thead { display: none; }
+      tbody tr {
+        border-bottom: 1px solid var(--border);
+        padding: 8px 10px;
+      }
+      tbody tr:last-child { border-bottom: none; }
+      tbody th, tbody td {
+        border-bottom: none;
+        padding: 4px 2px;
+        white-space: normal;
+      }
+      tbody td[data-label]::before {
+        content: attr(data-label) ": ";
+        color: var(--muted);
+        font-weight: 600;
+      }
+    }
+
+    .empty-state {
+      padding: 20px;
+      text-align: center;
+      color: var(--muted);
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+      font-size: 0.9rem;
+    }
+
+    .footer-note {
+      font-size: 0.78rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="title-group">
+        <h1>Monitoramento IA Local</h1>
+        <span id="global-status" class="badge offline" role="status" aria-live="polite">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="global-status-text">Verificando...</span>
+        </span>
+      </div>
+      <div class="controls">
+        <div class="segmented" role="group" aria-label="Filtro de período">
+          <button type="button" data-period="24h" aria-pressed="true">24h</button>
+          <button type="button" data-period="7d" aria-pressed="false">7d</button>
+          <button type="button" data-period="all" aria-pressed="false">Tudo</button>
+        </div>
+        <button type="button" id="btn-toggle-live" class="btn-secondary" aria-pressed="true">
+          Ao vivo: Ligado
+        </button>
+        <button type="button" id="btn-refresh" class="btn-secondary">Atualizar</button>
+      </div>
+    </header>
+
+    <div id="offline-banner" class="banner warn hidden" role="status">
+      <span>Nenhum servidor de IA local detectado no momento. O histórico salvo continua disponível abaixo.</span>
+    </div>
+
+    <div id="error-banner" class="banner error hidden" role="alert">
+      <span id="error-text">Não foi possível atualizar os dados do painel.</span>
+      <button type="button" id="btn-retry" class="btn-secondary">Tentar novamente</button>
+    </div>
+
+    <section aria-label="Indicadores principais" class="kpi-grid">
+      <article class="card">
+        <div class="card-label">Requisições (<span class="period-label">24h</span>)</div>
+        <div class="card-value" id="kpi-requests">—</div>
+        <div class="card-sub" id="kpi-active-now">Em andamento: 0 · Na fila: 0</div>
+      </article>
+
+      <article class="card">
+        <div class="card-label">Tokens totais (<span class="period-label">24h</span>)</div>
+        <div class="card-value" id="kpi-tokens">—</div>
+        <div class="card-sub" id="kpi-tokens-split">Entrada: 0 · Saída: 0 · Cache: 0</div>
+      </article>
+
+      <article class="card">
+        <div class="card-label">Velocidade média (<span class="period-label">24h</span>)</div>
+        <div class="card-value" id="kpi-speed">—</div>
+        <div class="card-sub" id="kpi-speed-in">Entrada: — tok/s</div>
+      </article>
+
+      <article class="card">
+        <div class="card-label">GPU &amp; VRAM</div>
+        <div class="card-value" id="kpi-gpu">—</div>
+        <div class="card-sub" id="kpi-gpu-sub">Aguardando leitura...</div>
+      </article>
+
+      <article class="card">
+        <div class="card-label">Memória RAM</div>
+        <div class="card-value" id="kpi-ram">—</div>
+        <div class="card-sub" id="kpi-ram-sub">Aguardando leitura...</div>
+      </article>
+    </section>
+
+    <section aria-labelledby="heading-live">
+      <div class="section-header">
+        <h2 id="heading-live">Atividade ao vivo &amp; Backends</h2>
+        <span class="card-sub" id="last-updated">Atualizando...</span>
+      </div>
+      <div id="live-container" class="live-grid" aria-busy="true"></div>
+    </section>
+
+    <section aria-labelledby="heading-models">
+      <div class="section-header">
+        <h2 id="heading-models">Quebra por modelo (<span class="period-label">24h</span>)</h2>
+      </div>
+      <div id="models-container"></div>
+    </section>
+
+    <section aria-labelledby="heading-recent">
+      <div class="section-header">
+        <h2 id="heading-recent">Requisições recentes</h2>
+      </div>
+      <div id="recent-container"></div>
+    </section>
+
+    <footer class="footer-note">
+      <span>Descoberta automática via processo local e /api/ps · Dados persistidos localmente sem prompts ou respostas.</span>
+      <span>Escuta restrita a 127.0.0.1</span>
+    </footer>
+  </div>
+
+  <script>
+    const state = {
+      period: '24h',
+      live: true,
+      timer: null,
+      inFlight: false
+    };
+
+    const fmtNum = new Intl.NumberFormat('pt-BR');
+    const fmtDec = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
+
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function fmtBytes(bytes) {
+      if (!Number.isFinite(bytes) || bytes <= 0) return '0 GB';
+      return `${fmtDec.format(bytes / (1024 ** 3))} GB`;
+    }
+
+    function fmtTime(ts) {
+      if (!ts) return '—';
+      return new Date(ts).toLocaleString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+      });
+    }
+
+    function periodLabelText(period) {
+      if (period === '7d') return '7 dias';
+      if (period === 'all') return 'Tudo';
+      return '24h';
+    }
+
+    function renderLiveBackends(backends) {
+      const el = document.getElementById('live-container');
+      el.setAttribute('aria-busy', 'false');
+
+      if (!backends || backends.length === 0) {
+        el.innerHTML = `<div class="empty-state">Nenhum backend ativo encontrado. Quando você iniciar o llama-server ou Ollama, ele aparecerá aqui automaticamente.</div>`;
+        return;
+      }
+
+      el.innerHTML = backends.map((b) => {
+        const statusCls = b.online ? 'online' : 'offline';
+        const statusLbl = b.online ? 'Online' : 'Offline';
+        const ctxUsed = fmtNum.format(b.contextUsed || 0);
+        const ctxSize = b.contextSize > 0 ? fmtNum.format(b.contextSize) : '—';
+        const ctxPct = Math.min(100, Math.max(0, Number(b.contextPercent) || 0));
+
+        return `
+          <article class="backend-card">
+            <div class="backend-head">
+              <div style="min-width:0">
+                <div class="backend-title">${escapeHtml(b.model)}</div>
+                <div class="meta-chips">
+                  <span class="chip">${escapeHtml(b.backendType)}</span>
+                  <span class="chip">${escapeHtml(b.quantization)}</span>
+                  <span class="chip">porta ${escapeHtml(b.port)}</span>
+                </div>
+              </div>
+              <span class="badge ${statusCls}">
+                <span class="dot" aria-hidden="true"></span>
+                <span>${statusLbl}</span>
+              </span>
+            </div>
+
+            <div class="metrics-mini">
+              <div>
+                <span class="lbl">Entrada (tok/s)</span>
+                <strong>${fmtDec.format(b.promptTps || 0)}</strong>
+              </div>
+              <div>
+                <span class="lbl">Saída (tok/s)</span>
+                <strong>${fmtDec.format(b.predictedTps || 0)}</strong>
+              </div>
+              <div>
+                <span class="lbl">Em andamento / Fila</span>
+                <strong>${fmtNum.format(b.requestsProcessing || 0)} / ${fmtNum.format(b.requestsDeferred || 0)}</strong>
+              </div>
+              <div>
+                <span class="lbl">Tokens da sessão</span>
+                <strong>${fmtNum.format(b.sessionTotalTokens || 0)}</strong>
+              </div>
+            </div>
+
+            <div class="progress-wrap">
+              <div class="progress-row">
+                <span>Uso do contexto</span>
+                <span>${ctxUsed} / ${ctxSize} (${fmtDec.format(ctxPct)}%)</span>
+              </div>
+              <div class="progress-bar" role="progressbar" aria-valuenow="${ctxPct}" aria-valuemin="0" aria-valuemax="100" aria-label="Uso do contexto de ${escapeHtml(b.model)}">
+                <div class="progress-fill" style="width: ${ctxPct}%"></div>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function renderModelsTable(byModel) {
+      const container = document.getElementById('models-container');
+      if (!byModel || byModel.length === 0) {
+        container.innerHTML = `<div class="empty-state">Sem uso registrado no período selecionado. Faça uma requisição para iniciar o histórico.</div>`;
+        return;
+      }
+
+      const rows = byModel.map((m) => `
+        <tr>
+          <th scope="row">${escapeHtml(m.model)}</th>
+          <td data-label="Quantização">${escapeHtml(m.quantization)}</td>
+          <td data-label="Backend">${escapeHtml(m.backendType)}</td>
+          <td data-label="Requisições">${fmtNum.format(m.requests)}</td>
+          <td data-label="Entrada">${fmtNum.format(m.promptTokens)}</td>
+          <td data-label="Saída">${fmtNum.format(m.predictedTokens)}</td>
+          <td data-label="Cache">${fmtNum.format(m.cachedTokens)}</td>
+          <td data-label="Total">${fmtNum.format(m.totalTokens)}</td>
+          <td data-label="Última atividade">${escapeHtml(fmtTime(m.lastSeen))}</td>
+        </tr>
+      `).join('');
+
+      container.innerHTML = `
+        <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="heading-models">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Modelo</th>
+                <th scope="col">Quantização</th>
+                <th scope="col">Backend</th>
+                <th scope="col">Requisições</th>
+                <th scope="col">Entrada</th>
+                <th scope="col">Saída</th>
+                <th scope="col">Cache</th>
+                <th scope="col">Total</th>
+                <th scope="col">Última atividade</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderRecentTable(recentActivity) {
+      const container = document.getElementById('recent-container');
+      if (!recentActivity || recentActivity.length === 0) {
+        container.innerHTML = `<div class="empty-state">Nenhuma atividade recente registrada neste período.</div>`;
+        return;
+      }
+
+      const rows = recentActivity.map((ev) => `
+        <tr>
+          <th scope="row">${escapeHtml(fmtTime(ev.ts))}</th>
+          <td data-label="Modelo">${escapeHtml(ev.model)}</td>
+          <td data-label="Req.">${fmtNum.format(ev.requests)}</td>
+          <td data-label="Entrada">${fmtNum.format(ev.promptTokens)}</td>
+          <td data-label="Saída">${fmtNum.format(ev.predictedTokens)}</td>
+          <td data-label="Saída tok/s">${ev.tpsOut > 0 ? fmtDec.format(ev.tpsOut) : '—'}</td>
+          <td data-label="Duração">${ev.durationSec > 0 ? `${fmtDec.format(ev.durationSec)}s` : '—'}</td>
+        </tr>
+      `).join('');
+
+      container.innerHTML = `
+        <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="heading-recent">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Horário</th>
+                <th scope="col">Modelo</th>
+                <th scope="col">Req.</th>
+                <th scope="col">Entrada</th>
+                <th scope="col">Saída</th>
+                <th scope="col">Saída (tok/s)</th>
+                <th scope="col">Duração</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderData(data) {
+      const statusBadge = document.getElementById('global-status');
+      const statusText = document.getElementById('global-status-text');
+      const offlineBanner = document.getElementById('offline-banner');
+
+      statusBadge.className = `badge ${data.online ? 'online' : 'offline'}`;
+      statusText.textContent = data.online
+        ? `Online (${data.backends.filter((b) => b.online).length} ativo${data.backends.filter((b) => b.online).length > 1 ? 's' : ''})`
+        : 'Offline';
+      offlineBanner.classList.toggle('hidden', Boolean(data.online));
+
+      const pText = periodLabelText(data.period);
+      for (const el of document.querySelectorAll('.period-label')) {
+        el.textContent = pText;
+      }
+
+      const activeProcessing = (data.backends || []).reduce((acc, b) => acc + (b.requestsProcessing || 0), 0);
+      const activeDeferred = (data.backends || []).reduce((acc, b) => acc + (b.requestsDeferred || 0), 0);
+
+      document.getElementById('kpi-requests').textContent = fmtNum.format(data.summary?.totalRequests || 0);
+      document.getElementById('kpi-active-now').textContent =
+        `Em andamento: ${fmtNum.format(activeProcessing)} · Na fila: ${fmtNum.format(activeDeferred)}`;
+
+      document.getElementById('kpi-tokens').textContent = fmtNum.format(data.summary?.totalTokens || 0);
+      document.getElementById('kpi-tokens-split').textContent =
+        `Entrada: ${fmtNum.format(data.summary?.totalPromptTokens || 0)} · Saída: ${fmtNum.format(data.summary?.totalPredictedTokens || 0)} · Cache: ${fmtNum.format(data.summary?.totalCachedTokens || 0)}`;
+
+      document.getElementById('kpi-speed').textContent =
+        `${fmtDec.format(data.summary?.avgPredictedTps || 0)} tok/s`;
+      document.getElementById('kpi-speed-in').textContent =
+        `Entrada: ${fmtDec.format(data.summary?.avgPromptTps || 0)} tok/s`;
+
+      const gpu = data.hardware?.gpu;
+      if (gpu) {
+        document.getElementById('kpi-gpu').textContent =
+          `${fmtNum.format(gpu.vramUsedMb)} / ${fmtNum.format(gpu.vramTotalMb)} MB`;
+        document.getElementById('kpi-gpu-sub').textContent =
+          `${gpu.name} · GPU ${fmtDec.format(gpu.utilizationPercent)}% · ${fmtDec.format(gpu.tempC)}°C · ${fmtDec.format(gpu.powerW)}W`;
+      } else {
+        document.getElementById('kpi-gpu').textContent = 'Indisponível';
+        document.getElementById('kpi-gpu-sub').textContent = 'nvidia-smi não retornou dados';
+      }
+
+      const ram = data.hardware?.ram;
+      if (ram) {
+        document.getElementById('kpi-ram').textContent =
+          `${fmtBytes(ram.usedBytes)} / ${fmtBytes(ram.totalBytes)}`;
+        document.getElementById('kpi-ram-sub').textContent = `${fmtDec.format(ram.percent)}% em uso`;
+      }
+
+      document.getElementById('last-updated').textContent =
+        `Atualizado às ${new Date(data.serverTime || Date.now()).toLocaleTimeString('pt-BR')}`;
+
+      renderLiveBackends(data.backends || []);
+      renderModelsTable(data.byModel || []);
+      renderRecentTable(data.recentActivity || []);
+    }
+
+    async function fetchStatus() {
+      if (state.inFlight) return;
+      state.inFlight = true;
+      const errBanner = document.getElementById('error-banner');
+      try {
+        const res = await fetch(`/api/status?period=${encodeURIComponent(state.period)}`, {
+          cache: 'no-store'
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        errBanner.classList.add('hidden');
+        renderData(data);
+      } catch (err) {
+        document.getElementById('error-text').textContent =
+          `Falha ao consultar o painel (${err.message || 'erro de rede'}).`;
+        errBanner.classList.remove('hidden');
+      } finally {
+        state.inFlight = false;
+      }
+    }
+
+    function resetPolling() {
+      if (state.timer) clearInterval(state.timer);
+      if (state.live) {
+        state.timer = setInterval(fetchStatus, 2000);
+      }
+    }
+
+    for (const btn of document.querySelectorAll('.segmented button[data-period]')) {
+      btn.addEventListener('click', () => {
+        state.period = btn.dataset.period;
+        for (const other of document.querySelectorAll('.segmented button[data-period]')) {
+          other.setAttribute('aria-pressed', String(other === btn));
+        }
+        fetchStatus();
+      });
+    }
+
+    document.getElementById('btn-toggle-live').addEventListener('click', (e) => {
+      state.live = !state.live;
+      e.currentTarget.setAttribute('aria-pressed', String(state.live));
+      e.currentTarget.textContent = state.live ? 'Ao vivo: Ligado' : 'Ao vivo: Pausado';
+      resetPolling();
+      if (state.live) fetchStatus();
+    });
+
+    document.getElementById('btn-refresh').addEventListener('click', fetchStatus);
+    document.getElementById('btn-retry').addEventListener('click', fetchStatus);
+
+    fetchStatus();
+    resetPolling();
+  </script>
+</body>
+</html>

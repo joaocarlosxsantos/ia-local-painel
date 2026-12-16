@@ -1,0 +1,11 @@
+{
+  "name": "ia-local-painel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Painel local de monitoramento da IA local",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

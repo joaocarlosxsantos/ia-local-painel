@@ -1,0 +1,431 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+import { parsePrometheusMetrics, parseLlamaCmdLine, parseQuantizationFromPath } from '../src/metrics.mjs';
+import { HistoryStore } from '../src/history.mjs';
+import { createMonitorApp, isAllowedHost } from '../src/server.mjs';
+
+async function makeTempDir() {
+  return fs.mkdtemp(path.join(os.tmpdir(), 'ia-local-test-'));
+}
+
+describe('Parse de métricas e linha de comando', () => {
+  it('faz parse de /metrics Prometheus ignorando comentários e preservando valores', () => {
+    const sample = `
+# HELP llamacpp:prompt_tokens_total Number of prompt tokens processed.
+# TYPE llamacpp:prompt_tokens_total counter
+llamacpp:prompt_tokens_total 23290
+llamacpp:prompt_tokens_cached_total 65908
+llamacpp:prompt_seconds_total 158.908
+llamacpp:tokens_predicted_total 924
+llamacpp:tokens_predicted_seconds_total 44.1386
+llamacpp:requests_processing 1
+llamacpp:requests_deferred 2
+llamacpp:predicted_tokens_seconds 21.5
+`;
+    const parsed = parsePrometheusMetrics(sample);
+    assert.equal(parsed['llamacpp:prompt_tokens_total'], 23290);
+    assert.equal(parsed['llamacpp:prompt_tokens_cached_total'], 65908);
+    assert.equal(parsed['llamacpp:prompt_seconds_total'], 158.908);
+    assert.equal(parsed['llamacpp:tokens_predicted_total'], 924);
+    assert.equal(parsed['llamacpp:requests_processing'], 1);
+    assert.equal(parsed['llamacpp:requests_deferred'], 2);
+    assert.equal(parsed['llamacpp:predicted_tokens_seconds'], 21.5);
+  });
+
+  it('extrai porta, modelo, contexto, chave e quantização da linha de comando do llama-server', () => {
+    const cmd =
+      'C:\\llama-server.exe -m "C:\\models\\Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" --port 63303 -c 32768 --alias unsloth/Qwen4-35B-A3B-GGUF --api-key-file C:\\auth\\key.txt';
+    const info = parseLlamaCmdLine(cmd, 1234);
+    assert.equal(info.pid, 1234);
+    assert.equal(info.port, 63303);
+    assert.equal(info.ctxSize, 32768);
+    assert.equal(info.model, 'unsloth/Qwen4-35B-A3B-GGUF');
+    assert.equal(info.quantization, 'UD-IQ4_XS');
+    assert.equal(info.apiKeyFile, 'C:\\auth\\key.txt');
+  });
+
+  it('extrai quantizações comuns de caminhos .gguf', () => {
+    assert.equal(parseQuantizationFromPath('model-Q4_K_M.gguf'), 'Q4_K_M');
+    assert.equal(parseQuantizationFromPath('DeepSeek-V3-Q8_0.gguf'), 'Q8_0');
+    assert.equal(parseQuantizationFromPath('sem-quant.gguf'), 'Desconhecida');
+  });
+});
+
+describe('Histórico: detecção de reinício e filtro de período', () => {
+  it('detecta reinício dos contadores e mantém os totais corretos', async () => {
+    const dir = await makeTempDir();
+    try {
+      const histFile = path.join(dir, 'history.json');
+      const store = new HistoryStore(histFile);
+      await store.load();
+
+      const t0 = 1_700_000_000_000;
+      // Baseline inicial
+      const r0 = store.recordSample({
+        instanceKey: 'llama:63303:Qwen4',
+        model: 'Qwen4',
+        quantization: 'UD-IQ4_XS',
+        backendType: 'llama-server',
+        ts: t0,
+        promptTokens: 100,
+        cachedTokens: 20,
+        predictedTokens: 50,
+        promptSeconds: 2,
+        predictedSeconds: 2.5,
+        observedTaskIds: [1]
+      });
+      assert.equal(r0.changed, false);
+
+      // Incremento normal
+      const r1 = store.recordSample({
+        instanceKey: 'llama:63303:Qwen4',
+        model: 'Qwen4',
+        quantization: 'UD-IQ4_XS',
+        backendType: 'llama-server',
+        ts: t0 + 5000,
+        promptTokens: 140,
+        cachedTokens: 30,
+        predictedTokens: 80,
+        promptSeconds: 3,
+        predictedSeconds: 4,
+        observedTaskIds: [2]
+      });
+      assert.equal(r1.resetDetected, false);
+      assert.equal(r1.delta.promptTokens, 40);
+      assert.equal(r1.delta.predictedTokens, 30);
+      assert.equal(r1.delta.requests, 1);
+
+      // Reinício do servidor: contadores zeram e sobem para 25 / 15
+      const r2 = store.recordSample({
+        instanceKey: 'llama:63303:Qwen4',
+        model: 'Qwen4',
+        quantization: 'UD-IQ4_XS',
+        backendType: 'llama-server',
+        ts: t0 + 10000,
+        promptTokens: 25,
+        cachedTokens: 5,
+        predictedTokens: 15,
+        promptSeconds: 0.5,
+        predictedSeconds: 0.7,
+        observedTaskIds: [1]
+      });
+      assert.equal(r2.resetDetected, true);
+      assert.equal(r2.delta.promptTokens, 25);
+      assert.equal(r2.delta.predictedTokens, 15);
+      assert.equal(r2.delta.resets, 1);
+
+      await store.save();
+
+      // Recarrega do disco e verifica totais acumulados: (40+25)=65 prompt, (30+15)=45 predicted
+      const reloaded = new HistoryStore(histFile);
+      await reloaded.load();
+      const q = reloaded.query('all', t0 + 20000);
+      assert.equal(q.summary.totalPromptTokens, 65);
+      assert.equal(q.summary.totalPredictedTokens, 45);
+      assert.equal(q.summary.totalRequests, 2);
+      assert.equal(q.byModel[0].resets, 1);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('filtra corretamente por período 24h, 7d e tudo', async () => {
+    const dir = await makeTempDir();
+    try {
+      const store = new HistoryStore(path.join(dir, 'history.json'));
+      const now = 1_750_000_000_000;
+      const HOUR = 3_600_000;
+      const DAY = 24 * HOUR;
+
+      // Baseline antigo (10 dias atrás)
+      store.recordSample({
+        instanceKey: 'llama:1:M1',
+        model: 'M1',
+        quantization: 'Q4_K_M',
+        backendType: 'llama-server',
+        ts: now - 10 * DAY,
+        promptTokens: 0,
+        cachedTokens: 0,
+        predictedTokens: 0,
+        promptSeconds: 0,
+        predictedSeconds: 0
+      });
+      // Evento há 9 dias (só entra em 'all')
+      store.recordSample({
+        instanceKey: 'llama:1:M1',
+        model: 'M1',
+        quantization: 'Q4_K_M',
+        backendType: 'llama-server',
+        ts: now - 9 * DAY,
+        promptTokens: 100,
+        cachedTokens: 0,
+        predictedTokens: 50,
+        promptSeconds: 1,
+        predictedSeconds: 1
+      });
+      // Evento há 3 dias (entra em '7d' e 'all', não em '24h')
+      store.recordSample({
+        instanceKey: 'llama:1:M1',
+        model: 'M1',
+        quantization: 'Q4_K_M',
+        backendType: 'llama-server',
+        ts: now - 3 * DAY,
+        promptTokens: 300,
+        cachedTokens: 0,
+        predictedTokens: 150,
+        promptSeconds: 2,
+        predictedSeconds: 2
+      });
+      // Evento há 2 horas (entra em '24h', '7d' e 'all')
+      store.recordSample({
+        instanceKey: 'llama:1:M1',
+        model: 'M1',
+        quantization: 'Q4_K_M',
+        backendType: 'llama-server',
+        ts: now - 2 * HOUR,
+        promptTokens: 400,
+        cachedTokens: 0,
+        predictedTokens: 200,
+        promptSeconds: 1,
+        predictedSeconds: 1
+      });
+
+      const q24h = store.query('24h', now);
+      const q7d = store.query('7d', now);
+      const qAll = store.query('all', now);
+
+      assert.equal(q24h.summary.totalPromptTokens, 100);
+      assert.equal(q24h.summary.totalPredictedTokens, 50);
+
+      assert.equal(q7d.summary.totalPromptTokens, 300);
+      assert.equal(q7d.summary.totalPredictedTokens, 150);
+
+      assert.equal(qAll.summary.totalPromptTokens, 400);
+      assert.equal(qAll.summary.totalPredictedTokens, 200);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Servidor do painel: offline, múltiplos backends e segurança', () => {
+  it('mostra offline e mantém histórico quando não há nenhum servidor de IA ligado', async () => {
+    const dir = await makeTempDir();
+    const historyPath = path.join(dir, 'history.json');
+
+    // Pré-popula histórico
+    const preStore = new HistoryStore(historyPath);
+    preStore.recordSample({
+      instanceKey: 'llama:63303:ModeloAnterior',
+      model: 'ModeloAnterior',
+      quantization: 'Q4_K_M',
+      backendType: 'llama-server',
+      ts: Date.now() - 10000,
+      promptTokens: 0,
+      cachedTokens: 0,
+      predictedTokens: 0,
+      promptSeconds: 0,
+      predictedSeconds: 0
+    });
+    preStore.recordSample({
+      instanceKey: 'llama:63303:ModeloAnterior',
+      model: 'ModeloAnterior',
+      quantization: 'Q4_K_M',
+      backendType: 'llama-server',
+      ts: Date.now() - 5000,
+      promptTokens: 50,
+      cachedTokens: 0,
+      predictedTokens: 20,
+      promptSeconds: 1,
+      predictedSeconds: 1
+    });
+    await preStore.save();
+
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath,
+      discoveryDeps: {
+        listLlamaProcesses: async () => [],
+        fetchFn: async () => {
+          throw new Error('offline');
+        },
+        getGpuInfo: async () => null
+      }
+    });
+
+    try {
+      await app.pollOnce();
+      const res = await fetch(`${app.url}/api/status?period=24h`);
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.online, false);
+      assert.equal(data.backends.length, 0);
+      assert.equal(data.summary.totalTokens, 70);
+      assert.equal(data.byModel[0].model, 'ModeloAnterior');
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('descobre um segundo backend simulado dinamicamente e nunca vaza segredos ou prompts', async () => {
+    const dir = await makeTempDir();
+    const secretValue = 'super-secret-api-key-12345';
+    const secretPath = path.join(dir, 'key.txt');
+    await fs.writeFile(secretPath, `${secretValue}\n`, 'utf8');
+
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath: path.join(dir, 'history.json'),
+      discoveryDeps: {
+        listLlamaProcesses: async () => [
+          {
+            pid: 101,
+            port: 61001,
+            model: 'unsloth/Qwen4-35B-A3B-GGUF',
+            quantization: 'UD-IQ4_XS',
+            ctxSize: 32768,
+            apiKeyFile: secretPath
+          },
+          {
+            pid: 202,
+            port: 61002,
+            model: 'segundo-modelo-teste',
+            quantization: 'Q8_0',
+            ctxSize: 8192,
+            apiKeyFile: null
+          }
+        ],
+        fetchFn: async (url) => {
+          if (url.includes('11434/api/ps')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                models: [
+                  {
+                    name: 'llama3.2:latest',
+                    context_length: 8192,
+                    details: { quantization_level: 'Q4_K_M' }
+                  }
+                ]
+              })
+            };
+          }
+          if (url.endsWith('/health')) {
+            return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+          }
+          if (url.endsWith('/metrics')) {
+            const isFirst = url.includes('61001');
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                isFirst
+                  ? 'llamacpp:prompt_tokens_total 500\nllamacpp:tokens_predicted_total 120\nllamacpp:requests_processing 1\n'
+                  : 'llamacpp:prompt_tokens_total 80\nllamacpp:tokens_predicted_total 40\n'
+            };
+          }
+          if (url.endsWith('/slots')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => [
+                {
+                  id: 0,
+                  id_task: 7,
+                  n_ctx: 32768,
+                  is_processing: true,
+                  n_prompt_tokens_processed: 500,
+                  prompt: 'PROMPT_CONFIDENCIAL_NAO_EXIBIR',
+                  next_token: { '0': { text: 'RESPOSTA_CONFIDENCIAL' } }
+                }
+              ]
+            };
+          }
+          return { ok: false, status: 404 };
+        },
+        getGpuInfo: async () => ({
+          name: 'RTX 3060 Ti',
+          vramUsedMb: 7000,
+          vramTotalMb: 8192,
+          vramPercent: 85.4,
+          utilizationPercent: 45,
+          tempC: 60,
+          powerW: 150
+        })
+      }
+    });
+
+    try {
+      await app.pollOnce();
+      const res = await fetch(`${app.url}/api/status?period=24h`);
+      assert.equal(res.status, 200);
+      const rawText = await res.text();
+      assert.equal(rawText.includes(secretValue), false, 'Chave nunca pode vazar na API');
+      assert.equal(rawText.includes('PROMPT_CONFIDENCIAL'), false, 'Prompt nunca pode vazar na API');
+      assert.equal(rawText.includes('RESPOSTA_CONFIDENCIAL'), false, 'Resposta nunca pode vazar na API');
+
+      const data = JSON.parse(rawText);
+      assert.equal(data.online, true);
+      assert.equal(data.backends.length, 3);
+      assert.deepEqual(
+        data.backends.map((b) => b.model),
+        ['unsloth/Qwen4-35B-A3B-GGUF', 'segundo-modelo-teste', 'llama3.2:latest']
+      );
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejeita Host diferente de 127.0.0.1/localhost (proteção DNS rebinding)', async () => {
+    assert.equal(isAllowedHost('127.0.0.1:3789'), true);
+    assert.equal(isAllowedHost('localhost:3789'), true);
+    assert.equal(isAllowedHost('evil.example.com:3789'), false);
+    assert.equal(isAllowedHost('192.168.1.10:3789'), false);
+
+    const dir = await makeTempDir();
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath: path.join(dir, 'history.json'),
+      discoveryDeps: {
+        listLlamaProcesses: async () => [],
+        fetchFn: async () => ({ ok: false, status: 404 }),
+        getGpuInfo: async () => null
+      }
+    });
+
+    try {
+      const status = await new Promise((resolve, reject) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: app.port,
+            path: '/api/status',
+            method: 'GET',
+            headers: { Host: 'evil.attacker.local:3789' }
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      assert.equal(status, 403);
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
