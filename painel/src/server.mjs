@@ -137,6 +137,14 @@ export async function createMonitorApp(options = {}) {
           await history.save();
         }
 
+        if (Array.isArray(data.rawProcesses) && data.rawProcesses.length > 0) {
+          await controller.syncConsoleStateFromProcesses(data.rawProcesses);
+        } else if (controlDeps.listTargetProcesses) {
+          await controller.getConsoleState();
+        } else {
+          await controller.syncConsoleStateFromProcesses([]);
+        }
+
         // Remove observedTaskIds internos antes de expor na API
         const safeBackends = data.backends.map(({ observedTaskIds, ...rest }) => rest);
 
@@ -220,7 +228,7 @@ export async function createMonitorApp(options = {}) {
         const anyLlamaOnline = latestSnapshot.backends.some(
           (b) => b.backendType === 'llama-server' && b.online
         );
-        const consoleState = await controller.getConsoleState();
+        const consoleState = controller.getCachedConsoleState();
         const backendsWithTerminal = latestSnapshot.backends.map((b) =>
           b.backendType === 'llama-server' && consoleState.available
             ? {
@@ -326,6 +334,18 @@ export async function createMonitorApp(options = {}) {
                   'X-Content-Type-Options': 'nosniff'
                 });
                 res.end(JSON.stringify({ ok: false, error: 'Identificador inválido.' }));
+                return;
+              }
+              const targetId = payload.id.trim();
+              const targetBackend = latestSnapshot.backends.find(
+                (b) => b.instanceKey === targetId && b.backendType === 'llama-server'
+              );
+              if (!targetBackend) {
+                res.writeHead(404, {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'X-Content-Type-Options': 'nosniff'
+                });
+                res.end(JSON.stringify({ ok: false, error: 'Instância controlada não encontrada.' }));
                 return;
               }
             }

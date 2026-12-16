@@ -8,11 +8,13 @@ import path from 'node:path';
 import { parsePrometheusMetrics, parseLlamaCmdLine, parseQuantizationFromPath } from '../src/metrics.mjs';
 import { HistoryStore } from '../src/history.mjs';
 import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createMonitorApp, isAllowedHost } from '../src/server.mjs';
 import { selectProcessesToKill, findControlledConsolePid } from '../src/control.mjs';
 
 const execFileAsync = promisify(execFile);
+const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 async function makeTempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'ia-local-test-'));
@@ -661,13 +663,37 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
 
     const dir = await makeTempDir();
     let visible = false;
+    let statusCalls = 0;
     const app = await createMonitorApp({
       port: 0,
       pollIntervalMs: 0,
       historyPath: path.join(dir, 'history.json'),
       discoveryDeps: {
-        listLlamaProcesses: async () => [],
-        fetchFn: async () => ({ ok: false, status: 404 }),
+        listLlamaProcesses: async () => [
+          {
+            pid: 6001,
+            port: 63303,
+            model: 'Qwen4',
+            quantization: 'UD-IQ4_XS',
+            ctxSize: 32768,
+            apiKeyFile: null
+          }
+        ],
+        fetchFn: async (url) => {
+          if (url.includes('11434/api/ps')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                models: [{ name: 'ollama-m1', context_length: 4096 }]
+              })
+            };
+          }
+          if (url.endsWith('/health')) return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+          if (url.endsWith('/metrics')) return { ok: true, status: 200, text: async () => '' };
+          if (url.endsWith('/slots')) return { ok: true, status: 200, json: async () => [] };
+          return { ok: false, status: 404 };
+        },
         getGpuInfo: async () => null
       },
       controlDeps: {
@@ -675,6 +701,7 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
         listTargetProcesses: async () => controlledProcs,
         controlConsoleWindow: async (pid, action) => {
           assert.equal(pid, 4001);
+          if (action === 'status') statusCalls++;
           if (action === 'toggle') visible = !visible;
           return { ok: true, found: true, visible };
         }
@@ -682,6 +709,8 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
     });
 
     try {
+      await app.pollOnce();
+
       const getRes = await fetch(`${app.url}/api/server/terminal`);
       assert.equal(getRes.status, 405);
 
@@ -690,6 +719,32 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
         headers: { Origin: 'http://evil.local', 'X-Painel-Acao': '1' }
       });
       assert.equal(csrfRes.status, 403);
+
+      // id inválido (não-string) -> 400
+      const badTypeRes = await fetch(`${app.url}/api/server/terminal`, {
+        method: 'POST',
+        headers: {
+          Origin: app.url,
+          'X-Painel-Acao': '1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ id: 999, action: 'toggle' })
+      });
+      assert.equal(badTypeRes.status, 400);
+
+      // id inexistente ou de backend Ollama -> 404
+      for (const unknownId of ['inexistente', 'ollama:11434:ollama-m1']) {
+        const notFoundRes = await fetch(`${app.url}/api/server/terminal`, {
+          method: 'POST',
+          headers: {
+            Origin: app.url,
+            'X-Painel-Acao': '1',
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ id: unknownId, action: 'toggle' })
+        });
+        assert.equal(notFoundRes.status, 404);
+      }
 
       const okRes = await fetch(`${app.url}/api/server/terminal`, {
         method: 'POST',
@@ -704,6 +759,56 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
       const data = await okRes.json();
       assert.equal(data.ok, true);
       assert.equal(data.visible, true);
+
+      // GET /api/status repetido não deve disparar controlConsoleWindow('status') novamente
+      const callsBeforeStatus = statusCalls;
+      await fetch(`${app.url}/api/status`);
+      await fetch(`${app.url}/api/status`);
+      assert.equal(statusCalls, callsBeforeStatus);
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('detecta morte precoce do servidor durante startServer e exibe erro', async () => {
+    const dir = await makeTempDir();
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath: path.join(dir, 'history.json'),
+      discoveryDeps: {
+        listLlamaProcesses: async () => [],
+        fetchFn: async () => ({ ok: false, status: 404 }),
+        getGpuInfo: async () => null
+      },
+      controlDeps: {
+        userHome: 'C:\\Users\\dono',
+        isPortOccupied: async () => false,
+        listTargetProcesses: async () => [],
+        launchHiddenConsole: async () => ({ ok: true, conhostPid: 999 }),
+        earlyExitGraceMs: 30,
+        monitorIntervalMs: 25
+      }
+    });
+
+    try {
+      const startRes = await fetch(`${app.url}/api/server/start`, {
+        method: 'POST',
+        headers: {
+          Origin: app.url,
+          'X-Painel-Acao': '1',
+          'Content-Type': 'application/json'
+        },
+        body: '{}'
+      });
+      assert.equal(startRes.status, 202);
+
+      await new Promise((r) => setTimeout(r, 150));
+
+      const st = await fetch(`${app.url}/api/status`).then((r) => r.json());
+      assert.equal(st.control.state, 'stopped');
+      assert.match(st.control.lastError || '', /encerrou logo após iniciar/i);
     } finally {
       await app.close();
       await fs.rm(dir, { recursive: true, force: true });
@@ -711,7 +816,7 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
   });
 
   it('escapa aspas duplas ao gerar .vbs de início no Windows (sem injeção)', async () => {
-    const installerPath = path.resolve('painel/instalar-inicio-windows.ps1');
+    const installerPath = path.resolve(TEST_DIR, '../instalar-inicio-windows.ps1');
     const psCmd = `. '${installerPath.replace(/'/g, "''")}'; ConvertTo-VbsStartupContent -NodeExe 'C:\\Program Files\\nodejs\\node.exe' -ServerScript 'C:\\pasta"teste\\server.mjs'`;
     const { stdout } = await execFileAsync(
       'powershell.exe',

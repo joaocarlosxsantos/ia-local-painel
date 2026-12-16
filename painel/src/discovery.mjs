@@ -18,10 +18,10 @@ async function readFirstLineSecret(filePath) {
   }
 }
 
-export async function defaultListLlamaProcesses() {
+export async function defaultListAllRelevantProcesses() {
   try {
     const psCmd =
-      "Get-CimInstance Win32_Process -Filter \"name='llama-server.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress";
+      "Get-CimInstance Win32_Process -Filter \"name='llama-server.exe' or name='unsloth.exe' or name='conhost.exe'\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
     const { stdout } = await execFileAsync(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', psCmd],
@@ -30,14 +30,27 @@ export async function defaultListLlamaProcesses() {
     const trimmed = stdout.trim();
     if (!trimmed) return [];
     const parsed = JSON.parse(trimmed);
-    const list = Array.isArray(parsed) ? parsed : [parsed];
-    return list
-      .filter((item) => item && typeof item.CommandLine === 'string')
-      .map((item) => parseLlamaCmdLine(item.CommandLine, Number(item.ProcessId) || 0))
-      .filter((item) => item.port && !IGNORED_PORTS.has(item.port));
+    return Array.isArray(parsed) ? parsed : [parsed];
   } catch {
     return [];
   }
+}
+
+export function extractLlamaProcsFromList(rawProcesses) {
+  return (rawProcesses || [])
+    .filter(
+      (item) =>
+        item &&
+        String(item.Name || '').toLowerCase() === 'llama-server.exe' &&
+        typeof item.CommandLine === 'string'
+    )
+    .map((item) => parseLlamaCmdLine(item.CommandLine, Number(item.ProcessId) || 0))
+    .filter((item) => item.port && !IGNORED_PORTS.has(item.port));
+}
+
+export async function defaultListLlamaProcesses() {
+  const all = await defaultListAllRelevantProcesses();
+  return extractLlamaProcsFromList(all);
 }
 
 export async function defaultGetGpuInfo() {
@@ -117,15 +130,26 @@ async function fetchTextWithTimeout(fetchFn, url, options = {}, timeoutMs = 1200
  * @param {object} [deps]
  */
 export async function collectBackendsAndHardware(deps = {}) {
-  const listLlama = deps.listLlamaProcesses || defaultListLlamaProcesses;
   const fetchFn = deps.fetchFn || globalThis.fetch;
   const getGpu = deps.getGpuInfo || defaultGetGpuInfo;
   const getRam = deps.getRamInfo || getRamInfo;
   const readSecret = deps.readSecret || readFirstLineSecret;
   const ollamaUrl = deps.ollamaUrl || 'http://127.0.0.1:11434/api/ps';
 
+  let rawProcesses = [];
+  let llamaProcsPromise;
+  if (deps.listLlamaProcesses) {
+    llamaProcsPromise = deps.listLlamaProcesses();
+  } else {
+    const listAll = deps.listAllProcesses || defaultListAllRelevantProcesses;
+    llamaProcsPromise = listAll().then((all) => {
+      rawProcesses = Array.isArray(all) ? all : [];
+      return extractLlamaProcsFromList(rawProcesses);
+    });
+  }
+
   const [llamaProcs, gpu, ollamaRes] = await Promise.all([
-    listLlama(),
+    llamaProcsPromise,
     getGpu(),
     fetchJsonWithTimeout(fetchFn, ollamaUrl, {}, 800)
   ]);
@@ -244,6 +268,7 @@ export async function collectBackendsAndHardware(deps = {}) {
 
   return {
     backends,
+    rawProcesses,
     hardware: {
       gpu,
       ram: getRam()

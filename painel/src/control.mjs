@@ -173,7 +173,7 @@ export async function defaultLaunchHiddenConsole(profile) {
       '-ArgsBase64',
       argsBase64
     ],
-    { timeout: 10000, windowsHide: true, maxBuffer: 1024 * 1024 }
+    { timeout: 10000, windowsHide: true, cwd: os.homedir(), maxBuffer: 1024 * 1024 }
   );
   const parsed = JSON.parse(stdout.trim());
   if (!parsed?.ok) {
@@ -214,11 +214,14 @@ export function createServerController(options = {}) {
   const launchHiddenConsole = options.launchHiddenConsole || defaultLaunchHiddenConsole;
   const controlConsoleWindow = options.controlConsoleWindow || defaultControlConsoleWindow;
   const startTimeoutMs = options.startTimeoutMs ?? 90000;
+  const earlyExitGraceMs = options.earlyExitGraceMs ?? 3000;
+  const monitorIntervalMs = options.monitorIntervalMs ?? 1500;
   const checkIsOnline = options.checkIsOnline || (async () => false);
 
   let transitionState = null; // 'starting' | 'stopping' | null
   let lastError = null;
   let startMonitorTimer = null;
+  let cachedConsole = { pid: null, available: false, visible: false };
 
   function clearStartMonitor() {
     if (startMonitorTimer) {
@@ -330,8 +333,9 @@ export function createServerController(options = {}) {
     try {
       await launchHiddenConsole(profile);
 
-      // Monitora em background até ficar online ou expirar o prazo
-      const deadline = Date.now() + startTimeoutMs;
+      // Monitora em background até ficar online, morrer precocemente ou expirar o prazo
+      const startedAt = Date.now();
+      const deadline = startedAt + startTimeoutMs;
       clearStartMonitor();
       startMonitorTimer = setInterval(async () => {
         if (transitionState !== 'starting') {
@@ -345,6 +349,16 @@ export function createServerController(options = {}) {
             clearStartMonitor();
             return;
           }
+          if (Date.now() - startedAt >= earlyExitGraceMs) {
+            const procs = await listProcesses();
+            const sel = selectProcessesToKill(procs, userHome);
+            if (sel.unslothPids.length === 0 && sel.llamaPids.length === 0) {
+              lastError = 'O servidor encerrou logo após iniciar.';
+              transitionState = null;
+              clearStartMonitor();
+              return;
+            }
+          }
         } catch {
           // Continua aguardando até o prazo
         }
@@ -353,7 +367,7 @@ export function createServerController(options = {}) {
           transitionState = null;
           clearStartMonitor();
         }
-      }, 1500);
+      }, monitorIntervalMs);
       if (typeof startMonitorTimer.unref === 'function') startMonitorTimer.unref();
 
       return { ok: true, state: 'starting' };
@@ -366,35 +380,62 @@ export function createServerController(options = {}) {
     }
   }
 
-  async function getConsoleState() {
-    const procs = await listProcesses();
-    const pid = findControlledConsolePid(procs, userHome);
-    if (!pid) return { available: false, visible: false };
+  async function syncConsoleStateFromProcesses(processes) {
+    const pid = findControlledConsolePid(processes, userHome);
+    if (!pid) {
+      cachedConsole = { pid: null, available: false, visible: false };
+      return { available: false, visible: false };
+    }
+    if (cachedConsole.pid === pid && cachedConsole.available) {
+      return { available: true, visible: cachedConsole.visible };
+    }
     try {
       const res = await controlConsoleWindow(pid, 'status');
-      return {
+      cachedConsole = {
+        pid,
         available: Boolean(res?.found),
         visible: Boolean(res?.visible)
       };
+      return { available: cachedConsole.available, visible: cachedConsole.visible };
     } catch {
+      cachedConsole = { pid, available: false, visible: false };
       return { available: false, visible: false };
     }
+  }
+
+  function getCachedConsoleState() {
+    return {
+      available: cachedConsole.available,
+      visible: cachedConsole.visible
+    };
+  }
+
+  async function getConsoleState() {
+    const procs = await listProcesses();
+    return syncConsoleStateFromProcesses(procs);
   }
 
   async function toggleConsole(action = 'toggle') {
     const procs = await listProcesses();
     const pid = findControlledConsolePid(procs, userHome);
     if (!pid) {
+      cachedConsole = { pid: null, available: false, visible: false };
       const err = new Error('Terminal oculto controlado pelo painel não encontrado.');
       err.statusCode = 404;
       throw err;
     }
     const res = await controlConsoleWindow(pid, action);
     if (!res?.found) {
+      cachedConsole = { pid: null, available: false, visible: false };
       const err = new Error('Janela do terminal do servidor não encontrada.');
       err.statusCode = 404;
       throw err;
     }
+    cachedConsole = {
+      pid,
+      available: true,
+      visible: Boolean(res.visible)
+    };
     return {
       ok: true,
       available: true,
@@ -405,6 +446,8 @@ export function createServerController(options = {}) {
   return {
     startServer,
     stopServer,
+    syncConsoleStateFromProcesses,
+    getCachedConsoleState,
     getConsoleState,
     toggleConsole,
     getControlState,
