@@ -12,7 +12,7 @@ const PUBLIC_HTML_PATH = path.resolve(__dirname, '../public/index.html');
 const FAVICON_SVG_PATH = path.resolve(__dirname, '../public/favicon.svg');
 const DEFAULT_HISTORY_PATH = path.resolve(__dirname, '../data/history.json');
 const DEFAULT_CONFIG_PATH = path.resolve(__dirname, '../config.json');
-const REPO_ROOT_PATH = path.resolve(__dirname, '../..');
+const REPO_ROOT_PATH = path.resolve(__dirname, '..');
 
 /**
  * Valida o header Host contra DNS rebinding.

@@ -1,6 +1,6 @@
 # AGENTS.md — Configuração e Manutenção do Painel IA Local
 
-Guia operacional para agentes de IA configurarem, validarem e contribuírem no diretório `painel/`. Qualquer agente deve ser capaz de seguir este guia sozinho, sem intervenção humana.
+Guia operacional para agentes de IA configurarem, validarem e contribuírem na raiz do repositório. Qualquer agente deve ser capaz de seguir este guia sozinho, sem intervenção humana.
 
 ---
 
@@ -14,7 +14,7 @@ node -v
 - **Critério de término:** versão do Node confirmada `>= 20.0.0`.
 
 ### 1.2 Validar suíte de testes
-Execute dentro de `painel/`:
+Execute na raiz do repositório:
 ```powershell
 npm test
 ```
@@ -27,10 +27,10 @@ Verifique se há modelos instalados nos caminhos padrão:
 - `%USERPROFILE%\.lmstudio\models` (LM Studio)
 - Pastas informadas pelo usuário (variável `LOCAL_AI_MODEL_DIRS` ou `extraModelDirs` em `config.json`)
 
-- **Critério de término:** se houver modelos em pastas fora dos caminhos padrão, crie `painel/config.json` a partir de `painel/config.example.json` preenchendo `extraModelDirs`.
+- **Critério de término:** se houver modelos em pastas fora dos caminhos padrão, crie `config.json` na raiz a partir de `config.example.json` preenchendo `extraModelDirs`.
 
 ### 1.4 Iniciar e comprovar o painel
-Execute dentro de `painel/`:
+Execute na raiz do repositório:
 ```powershell
 npm start
 # ou
@@ -51,9 +51,9 @@ Pergunte ao usuário antes de executar:
 
 ## 2. Invariantes de Arquitetura e Segurança
 
-Preserve sempre estas regras ao alterar qualquer arquivo em `painel/`:
+Preserve sempre estas regras ao alterar qualquer arquivo do repositório:
 
-1. **Zero dependências externas:** `painel/package.json` mantém apenas biblioteca padrão do Node 20+ e PowerShell nativo do Windows. Não adicione pacotes npm.
+1. **Zero dependências externas:** `package.json` mantém apenas biblioteca padrão do Node 20+ e PowerShell nativo do Windows. Não adicione pacotes npm.
 2. **Privacidade estrita:** prompts, respostas e conteúdo de arquivos de chave (`--api-key-file`, `.env`, credenciais) nunca entram em logs, `data/history.json` nem respostas HTTP.
 3. **Segurança HTTP:** preserve o bind em `127.0.0.1`, a validação de `Host` em `isAllowedHost` (`src/server.mjs`), a verificação CSRF (`Origin` + `X-Painel-Acao: 1`) nas rotas `POST` e a política CSP em `src/server.mjs`.
 4. **Árvore de processos controlada:** restrinja `canToggleTerminal` e o encerramento automático aos processos filhos/descendentes do console oculto (`conhost.exe`) iniciado pelo painel. Nunca mate `python.exe` genérico, Ollama externo ou processos fora da árvore controlada.
@@ -64,7 +64,7 @@ Preserve sempre estas regras ao alterar qualquer arquivo em `painel/`:
 ## 3. Estrutura do Projeto
 
 ```
-painel/
+IA-local/
 ├── README.md              # Documentação para usuários
 ├── AGENTS.md              # Este guia (para agentes/IA)
 ├── LICENSE                # Licença do projeto
@@ -137,7 +137,7 @@ Cria o servidor HTTP em `127.0.0.1:3789`. Rotas:
 - [ ] Manter proteção CSRF (`Origin` + `X-Painel-Acao: 1`) em rotas `POST`.
 - [ ] Não gravar prompts/respostas/chaves em histórico nem API.
 - [ ] Restringir `canToggleTerminal` e `stopServer` à árvore de processos controlada.
-- [ ] Adicionar teste em `painel/test/painel.test.mjs` usando mocks (não encerre servidores reais).
+- [ ] Adicionar teste em `test/painel.test.mjs` usando mocks (não encerre servidores reais).
 - [ ] Atualizar `README.md` se mudar comportamento visível ao usuário.
 - [ ] Manter `data/`, `config.json`, `.env*` fora do versionamento.
 

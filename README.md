@@ -49,14 +49,12 @@ Tudo roda apenas em `127.0.0.1` — nada sai da sua máquina. Não grava prompts
 ## Começando em 1 minuto
 
 ```powershell
-cd painel
 npm start
 ```
 
 Ou via PowerShell:
 
 ```powershell
-cd painel
 .\iniciar.ps1
 ```
 
@@ -143,14 +141,12 @@ O painel funciona sem configuração manual. Se quiser adicionar pastas extras d
 Para iniciar o painel silenciosamente ao fazer login:
 
 ```powershell
-cd painel
 .\instalar-inicio-windows.ps1
 ```
 
 Para remover:
 
 ```powershell
-cd painel
 .\remover-inicio-windows.ps1
 ```
 
@@ -191,7 +187,6 @@ Resposta de `/api/status` inclui:
 ## Testes
 
 ```powershell
-cd painel
 npm test
 ```
 

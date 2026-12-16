@@ -1,3 +1,5 @@
-painel/data/
-painel/config.json
+data/
+config.json
 *.log
+.env*
+node_modules/
