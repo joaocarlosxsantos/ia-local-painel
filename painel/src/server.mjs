@@ -9,6 +9,7 @@ import { createServerController } from './control.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_HTML_PATH = path.resolve(__dirname, '../public/index.html');
+const FAVICON_SVG_PATH = path.resolve(__dirname, '../public/favicon.svg');
 const DEFAULT_HISTORY_PATH = path.resolve(__dirname, '../data/history.json');
 const DEFAULT_CONFIG_PATH = path.resolve(__dirname, '../config.json');
 const REPO_ROOT_PATH = path.resolve(__dirname, '../..');
@@ -159,6 +160,14 @@ export async function createMonitorApp(options = {}) {
     return htmlCache;
   }
 
+  let faviconCache = null;
+  async function getFaviconSvg() {
+    if (options.disableHtmlCache || !faviconCache) {
+      faviconCache = await fs.readFile(FAVICON_SVG_PATH, 'utf8');
+    }
+    return faviconCache;
+  }
+
   const server = http.createServer(async (req, res) => {
     try {
       if (!isAllowedHost(req.headers.host)) {
@@ -171,6 +180,17 @@ export async function createMonitorApp(options = {}) {
       }
 
       const url = new URL(req.url || '/', `http://${req.headers.host}`);
+
+      if (req.method === 'GET' && url.pathname === '/favicon.svg') {
+        const svg = await getFaviconSvg();
+        res.writeHead(200, {
+          'Content-Type': 'image/svg+xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=3600',
+          'X-Content-Type-Options': 'nosniff'
+        });
+        res.end(svg);
+        return;
+      }
 
       if (req.method === 'GET' && url.pathname === '/') {
         const html = await getIndexHtml();
@@ -345,7 +365,16 @@ const isMain =
   process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isMain) {
-  const app = await createMonitorApp();
+  let app;
+  try {
+    app = await createMonitorApp();
+  } catch (err) {
+    if (err && err.code === 'EADDRINUSE') {
+      // Segunda instância: sai limpa sem erro nem janela
+      process.exit(0);
+    }
+    throw err;
+  }
   await app.pollOnce();
   console.log(`Painel IA Local rodando em ${app.url}`);
 

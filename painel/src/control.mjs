@@ -111,13 +111,29 @@ export async function defaultIsPortOccupied(port = UNSLOTH_PORT, host = '127.0.0
   });
 }
 
+export function getOrcaFallbackPath(userHome = os.homedir(), localAppData = process.env.LOCALAPPDATA) {
+  const base = localAppData || path.win32.join(userHome, 'AppData', 'Local');
+  return path.win32.join(base, 'Programs', 'orca', 'resources', 'bin', 'orca.exe');
+}
+
 export async function defaultExecOrca(args) {
-  const { stdout } = await execFileAsync('orca', args, {
-    timeout: 10000,
-    windowsHide: true,
-    maxBuffer: 1024 * 1024
-  });
-  return stdout;
+  const candidates = ['orca', getOrcaFallbackPath()];
+  let lastErr;
+  for (const bin of candidates) {
+    try {
+      const { stdout } = await execFileAsync(bin, args, {
+        timeout: 10000,
+        windowsHide: true,
+        maxBuffer: 1024 * 1024
+      });
+      return stdout;
+    } catch (err) {
+      lastErr = err;
+      if (err && err.code === 'ENOENT') continue;
+      throw err;
+    }
+  }
+  throw lastErr;
 }
 
 function delay(ms) {
@@ -315,7 +331,14 @@ export function createServerController(options = {}) {
       return { ok: true, state: 'starting' };
     } catch (err) {
       transitionState = null;
-      lastError = 'Não foi possível iniciar o servidor pelo terminal do Orca.';
+      const msg = String(err?.message || '').toLowerCase();
+      if (err?.code === 'ENOENT') {
+        lastError = 'Executável do Orca não encontrado. Verifique se o Orca está instalado.';
+      } else if (msg.includes('connect') || msg.includes('daemon') || msg.includes('socket') || msg.includes('pipe')) {
+        lastError = 'Orca não está acessível no momento. Abra o Orca antes de ligar o servidor de IA.';
+      } else {
+        lastError = 'Não foi possível iniciar o servidor pelo terminal do Orca.';
+      }
       const wrapped = new Error(lastError);
       wrapped.statusCode = 502;
       throw wrapped;

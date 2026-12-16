@@ -641,4 +641,32 @@ describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrên
       'C:\\Users\\joaoc\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe run --model unsloth/Qwen4-35B-A3B-GGUF -p 8888'
     );
   });
+
+  it('serve /favicon.svg com Content-Type image/svg+xml e conteúdo SVG válido', async () => {
+    const dir = await makeTempDir();
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath: path.join(dir, 'history.json'),
+      discoveryDeps: {
+        listLlamaProcesses: async () => [],
+        fetchFn: async () => ({ ok: false, status: 404 }),
+        getGpuInfo: async () => null
+      }
+    });
+
+    try {
+      const res = await fetch(`${app.url}/favicon.svg`);
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('content-type') || '', /^image\/svg\+xml/);
+      const svg = await res.text();
+      assert.ok(svg.includes('<svg') && svg.includes('</svg>'));
+
+      const html = await fetch(`${app.url}/`).then((r) => r.text());
+      assert.ok(html.includes('href="/favicon.svg"'));
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
