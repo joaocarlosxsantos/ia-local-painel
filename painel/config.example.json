@@ -1,0 +1,21 @@
+{
+  "profiles": [
+    {
+      "id": "unsloth-qwen4-35b",
+      "label": "Qwen4 35B A3B (UD-IQ4_XS)",
+      "executable": "%USERPROFILE%\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe",
+      "args": [
+        "run",
+        "--model",
+        "unsloth/Qwen4-35B-A3B-GGUF",
+        "--gguf-variant",
+        "UD-IQ4_XS",
+        "--max-seq-length",
+        "32768",
+        "-p",
+        "8888",
+        "--disable-tools"
+      ]
+    }
+  ]
+}

@@ -4,10 +4,14 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { collectBackendsAndHardware } from './discovery.mjs';
 import { HistoryStore } from './history.mjs';
+import { loadProfiles } from './profiles.mjs';
+import { createServerController } from './control.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_HTML_PATH = path.resolve(__dirname, '../public/index.html');
 const DEFAULT_HISTORY_PATH = path.resolve(__dirname, '../data/history.json');
+const DEFAULT_CONFIG_PATH = path.resolve(__dirname, '../config.json');
+const REPO_ROOT_PATH = path.resolve(__dirname, '../..');
 
 /**
  * Valida o header Host contra DNS rebinding.
@@ -29,7 +33,47 @@ export function isAllowedHost(hostHeader) {
 }
 
 /**
- * Cria a aplicação do painel (servidor HTTP + polling + histórico).
+ * Valida cabeçalhos anti-CSRF para requisições de ação (POST).
+ * Exige Origin idêntico à origem do painel e X-Painel-Acao: 1.
+ * @param {import('node:http').IncomingMessage} req
+ * @returns {boolean}
+ */
+export function isValidCsrfRequest(req) {
+  const origin = req.headers.origin;
+  const host = req.headers.host;
+  if (!origin || !host) return false;
+  if (origin.trim().toLowerCase() !== `http://${host.trim().toLowerCase()}`) {
+    return false;
+  }
+  return req.headers['x-painel-acao'] === '1';
+}
+
+async function readJsonBody(req, maxBytes = 4096) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      const err = new Error('Corpo da requisição excede o limite.');
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    const err = new Error('JSON inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+/**
+ * Cria a aplicação do painel (servidor HTTP + polling + histórico + controle).
  * @param {object} [options]
  */
 export async function createMonitorApp(options = {}) {
@@ -37,8 +81,11 @@ export async function createMonitorApp(options = {}) {
   const port = options.port ?? (Number(process.env.PORT) || 3789);
   const pollIntervalMs = options.pollIntervalMs ?? 2000;
   const historyPath = options.historyPath || DEFAULT_HISTORY_PATH;
+  const configPath = options.configPath || DEFAULT_CONFIG_PATH;
   const discoveryDeps = options.discoveryDeps || {};
+  const controlDeps = options.controlDeps || {};
 
+  const profiles = options.profiles || (await loadProfiles(configPath));
   const history = new HistoryStore(historyPath);
   await history.load();
 
@@ -49,6 +96,15 @@ export async function createMonitorApp(options = {}) {
   };
 
   let pollingInFlight = null;
+
+  const controller = createServerController({
+    worktreePath: REPO_ROOT_PATH,
+    ...controlDeps,
+    checkIsOnline: async () => {
+      await pollOnce();
+      return latestSnapshot.backends.some((b) => b.backendType === 'llama-server' && b.online);
+    }
+  });
 
   async function pollOnce() {
     if (pollingInFlight) return pollingInFlight;
@@ -141,6 +197,9 @@ export async function createMonitorApp(options = {}) {
 
         const historyData = history.query(period);
         const anyOnline = latestSnapshot.backends.some((b) => b.online);
+        const anyLlamaOnline = latestSnapshot.backends.some(
+          (b) => b.backendType === 'llama-server' && b.online
+        );
 
         const body = JSON.stringify({
           serverTime: Date.now(),
@@ -151,7 +210,12 @@ export async function createMonitorApp(options = {}) {
           hardware: latestSnapshot.hardware,
           summary: historyData.summary,
           byModel: historyData.byModel,
-          recentActivity: historyData.recentActivity
+          recentActivity: historyData.recentActivity,
+          control: {
+            state: controller.getControlState(anyLlamaOnline),
+            lastError: controller.getLastError(),
+            profiles: profiles.map(({ id, label }) => ({ id, label }))
+          }
         });
 
         res.writeHead(200, {
@@ -161,6 +225,76 @@ export async function createMonitorApp(options = {}) {
         });
         res.end(body);
         return;
+      }
+
+      if (url.pathname === '/api/server/start' || url.pathname === '/api/server/stop') {
+        if (req.method !== 'POST') {
+          res.writeHead(405, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff',
+            Allow: 'POST'
+          });
+          res.end(JSON.stringify({ ok: false, error: 'Método não permitido.' }));
+          return;
+        }
+
+        if (!isValidCsrfRequest(req)) {
+          res.writeHead(403, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff'
+          });
+          res.end(JSON.stringify({ ok: false, error: 'Requisição bloqueada pela proteção CSRF.' }));
+          return;
+        }
+
+        try {
+          if (url.pathname === '/api/server/start') {
+            const payload = await readJsonBody(req);
+            const requestedId = typeof payload.profileId === 'string' ? payload.profileId.trim() : '';
+            const selectedProfile = requestedId
+              ? profiles.find((p) => p.id === requestedId)
+              : profiles[0];
+
+            if (!selectedProfile) {
+              res.writeHead(400, {
+                'Content-Type': 'application/json; charset=utf-8',
+                'X-Content-Type-Options': 'nosniff'
+              });
+              res.end(JSON.stringify({ ok: false, error: 'Perfil de modelo desconhecido.' }));
+              return;
+            }
+
+            const result = await controller.startServer(selectedProfile);
+            res.writeHead(202, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Content-Type-Options': 'nosniff'
+            });
+            res.end(JSON.stringify({ ok: true, state: result.state }));
+            return;
+          }
+
+          const result = await controller.stopServer();
+          await pollOnce();
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff'
+          });
+          res.end(JSON.stringify({ ok: true, state: result.state }));
+          return;
+        } catch (err) {
+          const code = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
+          res.writeHead(code, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'X-Content-Type-Options': 'nosniff'
+          });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: err?.message || 'Erro ao executar ação no servidor.'
+            })
+          );
+          return;
+        }
       }
 
       res.writeHead(404, {
@@ -200,6 +334,7 @@ export async function createMonitorApp(options = {}) {
     history,
     pollOnce,
     async close() {
+      controller.close();
       if (timer) clearInterval(timer);
       await new Promise((resolve) => server.close(() => resolve()));
     }

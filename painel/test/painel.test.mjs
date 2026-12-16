@@ -8,6 +8,8 @@ import path from 'node:path';
 import { parsePrometheusMetrics, parseLlamaCmdLine, parseQuantizationFromPath } from '../src/metrics.mjs';
 import { HistoryStore } from '../src/history.mjs';
 import { createMonitorApp, isAllowedHost } from '../src/server.mjs';
+import { selectProcessesToKill } from '../src/control.mjs';
+import { formatCommandForTerminal } from '../src/profiles.mjs';
 
 async function makeTempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'ia-local-test-'));
@@ -427,5 +429,216 @@ describe('Servidor do painel: offline, múltiplos backends e segurança', () => 
       await app.close();
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Controle do servidor: seleção de processo, CSRF, perfis e concorrência', () => {
+  it('seleciona apenas unsloth.exe e llama-server.exe sob .unsloth, ignorando python/llama/ollama/node alheios', () => {
+    const fakeHome = 'C:\\Users\\dono';
+    const procs = [
+      {
+        ProcessId: 1001,
+        Name: 'unsloth.exe',
+        ExecutablePath: 'C:\\Users\\dono\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe'
+      },
+      {
+        ProcessId: 1002,
+        Name: 'llama-server.exe',
+        ExecutablePath: 'C:\\Users\\dono\\.unsloth\\llama.cpp\\build\\bin\\Release\\llama-server.exe'
+      },
+      {
+        ProcessId: 2001,
+        Name: 'python.exe',
+        ExecutablePath: 'C:\\Python312\\python.exe'
+      },
+      {
+        ProcessId: 2002,
+        Name: 'llama-server.exe',
+        ExecutablePath: 'D:\\outros-modelos\\llama-server.exe'
+      },
+      {
+        ProcessId: 2003,
+        Name: 'ollama.exe',
+        ExecutablePath: 'C:\\Users\\dono\\AppData\\Local\\Programs\\Ollama\\ollama.exe'
+      },
+      {
+        ProcessId: 2004,
+        Name: 'unsloth.exe',
+        ExecutablePath: 'C:\\Users\\dono\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe'
+      }
+    ];
+
+    const sel = selectProcessesToKill(procs, fakeHome, 2004, 9999);
+    assert.deepEqual(sel.unslothPids, [1001]); // 2004 ignorado por ser currentPid
+    assert.deepEqual(sel.llamaPids, [1002]);
+  });
+
+  it('aplica proteção CSRF estrita (sem Origin, Origin errado, sem cabeçalho e GET)', async () => {
+    const dir = await makeTempDir();
+    let startCalls = 0;
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath: path.join(dir, 'history.json'),
+      discoveryDeps: {
+        listLlamaProcesses: async () => [],
+        fetchFn: async () => ({ ok: false, status: 404 }),
+        getGpuInfo: async () => null
+      },
+      controlDeps: {
+        isPortOccupied: async () => false,
+        listTargetProcesses: async () => [],
+        execOrca: async () => {
+          startCalls++;
+          return JSON.stringify({ ok: true, result: { terminals: [] } });
+        }
+      }
+    });
+
+    try {
+      // GET nunca dispara ação
+      const getRes = await fetch(`${app.url}/api/server/start`);
+      assert.equal(getRes.status, 405);
+
+      // POST sem Origin
+      const noOriginRes = await fetch(`${app.url}/api/server/start`, {
+        method: 'POST',
+        headers: { 'X-Painel-Acao': '1' }
+      });
+      assert.equal(noOriginRes.status, 403);
+
+      // POST com Origin errado
+      const badOriginRes = await fetch(`${app.url}/api/server/start`, {
+        method: 'POST',
+        headers: { Origin: 'http://evil.local', 'X-Painel-Acao': '1' }
+      });
+      assert.equal(badOriginRes.status, 403);
+
+      // POST sem cabeçalho próprio X-Painel-Acao
+      const noHeaderRes = await fetch(`${app.url}/api/server/start`, {
+        method: 'POST',
+        headers: { Origin: app.url }
+      });
+      assert.equal(noHeaderRes.status, 403);
+
+      assert.equal(startCalls, 0);
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recusa perfil desconhecido (400), porta 8888 ocupada (409) e ação concorrente (409)', async () => {
+    const dir = await makeTempDir();
+    let portBusy = false;
+    let killed = false;
+    let releaseStop;
+    const stopGate = new Promise((resolve) => {
+      releaseStop = resolve;
+    });
+
+    const app = await createMonitorApp({
+      port: 0,
+      pollIntervalMs: 0,
+      historyPath: path.join(dir, 'history.json'),
+      profiles: [
+        {
+          id: 'perfil-padrao',
+          label: 'Modelo Padrão',
+          executable: 'C:\\Users\\dono\\.unsloth\\unsloth.exe',
+          args: ['run', '--model', 'teste']
+        }
+      ],
+      discoveryDeps: {
+        listLlamaProcesses: async () => [],
+        fetchFn: async () => ({ ok: false, status: 404 }),
+        getGpuInfo: async () => null
+      },
+      controlDeps: {
+        userHome: 'C:\\Users\\dono',
+        isPortOccupied: async () => portBusy,
+        listTargetProcesses: async () =>
+          killed
+            ? []
+            : [
+                {
+                  ProcessId: 555,
+                  Name: 'unsloth.exe',
+                  ExecutablePath: 'C:\\Users\\dono\\.unsloth\\unsloth.exe'
+                }
+              ],
+        killPid: async () => {
+          await stopGate;
+          killed = true;
+        },
+        execOrca: async () => JSON.stringify({ ok: true, result: { terminals: [] } })
+      }
+    });
+
+    try {
+      // Perfil desconhecido
+      const badProfileRes = await fetch(`${app.url}/api/server/start`, {
+        method: 'POST',
+        headers: {
+          Origin: app.url,
+          'X-Painel-Acao': '1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ profileId: 'inexistente' })
+      });
+      assert.equal(badProfileRes.status, 400);
+
+      // Porta 8888 ocupada recusa ligar
+      portBusy = true;
+      const busyRes = await fetch(`${app.url}/api/server/start`, {
+        method: 'POST',
+        headers: {
+          Origin: app.url,
+          'X-Painel-Acao': '1',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ profileId: 'perfil-padrao' })
+      });
+      assert.equal(busyRes.status, 409);
+      portBusy = false;
+
+      // Trava de ação concorrente durante stopServer
+      const stopPromise = fetch(`${app.url}/api/server/stop`, {
+        method: 'POST',
+        headers: { Origin: app.url, 'X-Painel-Acao': '1' }
+      });
+
+      // Pequena espera para stopServer entrar em transitionState = 'stopping'
+      await new Promise((r) => setTimeout(r, 40));
+
+      const concurrentRes = await fetch(`${app.url}/api/server/start`, {
+        method: 'POST',
+        headers: { Origin: app.url, 'X-Painel-Acao': '1' },
+        body: '{}'
+      });
+      assert.equal(concurrentRes.status, 409);
+
+      // Verifica que /api/status não expõe caminhos nem comandos dos perfis
+      const statusText = await fetch(`${app.url}/api/status`).then((r) => r.text());
+      assert.equal(statusText.includes('unsloth.exe'), false);
+      assert.equal(statusText.includes('C:\\Users\\dono'), false);
+
+      releaseStop();
+      await stopPromise;
+    } finally {
+      await app.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('formata comando para terminal sem aspas aninhadas quando não há espaços', () => {
+    const cmd = formatCommandForTerminal({
+      executable: 'C:\\Users\\joaoc\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe',
+      args: ['run', '--model', 'unsloth/Qwen4-35B-A3B-GGUF', '-p', '8888']
+    });
+    assert.equal(
+      cmd,
+      'C:\\Users\\joaoc\\.unsloth\\studio\\unsloth_studio\\Scripts\\unsloth.exe run --model unsloth/Qwen4-35B-A3B-GGUF -p 8888'
+    );
   });
 });

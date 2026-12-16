@@ -190,6 +190,44 @@
     }
     .btn-secondary:hover { border-color: var(--accent); }
 
+    .btn-power {
+      border-color: var(--border);
+      font-weight: 600;
+      padding: 6px 14px;
+    }
+    .btn-power.start {
+      background: var(--ok);
+      color: #ffffff;
+      border-color: var(--ok);
+    }
+    .btn-power.stop {
+      background: var(--err);
+      color: #ffffff;
+      border-color: var(--err);
+    }
+    .btn-power:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+
+    .select-profile {
+      font: inherit;
+      font-size: 0.875rem;
+      min-height: 36px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+
+    .confirm-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
     .banner {
       padding: 12px 16px;
       border-radius: var(--radius);
@@ -462,6 +500,8 @@
         </span>
       </div>
       <div class="controls">
+        <select id="profile-select" class="select-profile hidden" aria-label="Perfil do modelo"></select>
+        <button type="button" id="btn-power" class="btn-power start">Ligar servidor</button>
         <div class="segmented" role="group" aria-label="Filtro de período">
           <button type="button" data-period="24h" aria-pressed="true">24h</button>
           <button type="button" data-period="7d" aria-pressed="false">7d</button>
@@ -473,6 +513,14 @@
         <button type="button" id="btn-refresh" class="btn-secondary">Atualizar</button>
       </div>
     </header>
+
+    <div id="confirm-stop-bar" class="banner warn hidden" role="alertdialog" aria-labelledby="confirm-stop-text">
+      <span id="confirm-stop-text">Encerrar o servidor de IA local e liberar toda a RAM e VRAM consumida?</span>
+      <div class="confirm-actions">
+        <button type="button" id="btn-confirm-stop" class="btn-power stop">Confirmar desligamento</button>
+        <button type="button" id="btn-cancel-stop" class="btn-secondary">Cancelar</button>
+      </div>
+    </div>
 
     <div id="offline-banner" class="banner warn hidden" role="status">
       <span>Nenhum servidor de IA local detectado no momento. O histórico salvo continua disponível abaixo.</span>
@@ -548,7 +596,10 @@
       period: '24h',
       live: true,
       timer: null,
-      inFlight: false
+      inFlight: false,
+      controlState: 'stopped',
+      actionInFlight: false,
+      lastActionError: null
     };
 
     const fmtNum = new Intl.NumberFormat('pt-BR');
@@ -786,9 +837,86 @@
       document.getElementById('last-updated').textContent =
         `Atualizado às ${new Date(data.serverTime || Date.now()).toLocaleTimeString('pt-BR')}`;
 
+      updateControlUI(data.control);
       renderLiveBackends(data.backends || []);
       renderModelsTable(data.byModel || []);
       renderRecentTable(data.recentActivity || []);
+    }
+
+    function updateControlUI(control) {
+      if (!control) return;
+      state.controlState = control.state || 'stopped';
+
+      const btn = document.getElementById('btn-power');
+      const confirmBar = document.getElementById('confirm-stop-bar');
+      const select = document.getElementById('profile-select');
+
+      const profiles = Array.isArray(control.profiles) ? control.profiles : [];
+      if (profiles.length > 1) {
+        const currentVal = select.value;
+        select.innerHTML = profiles
+          .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.label)}</option>`)
+          .join('');
+        if (profiles.some((p) => p.id === currentVal)) {
+          select.value = currentVal;
+        }
+        select.classList.remove('hidden');
+      } else {
+        select.classList.add('hidden');
+      }
+
+      if (state.controlState === 'starting') {
+        btn.textContent = 'Ligando...';
+        btn.className = 'btn-power start';
+        btn.disabled = true;
+        confirmBar.classList.add('hidden');
+      } else if (state.controlState === 'stopping') {
+        btn.textContent = 'Desligando...';
+        btn.className = 'btn-power stop';
+        btn.disabled = true;
+        confirmBar.classList.add('hidden');
+      } else if (state.controlState === 'running') {
+        btn.textContent = 'Desligar servidor';
+        btn.className = 'btn-power stop';
+        btn.disabled = state.actionInFlight;
+      } else {
+        btn.textContent = 'Ligar servidor';
+        btn.className = 'btn-power start';
+        btn.disabled = state.actionInFlight;
+        confirmBar.classList.add('hidden');
+      }
+
+      if (control.lastError) {
+        document.getElementById('error-text').textContent = control.lastError;
+        document.getElementById('error-banner').classList.remove('hidden');
+      }
+    }
+
+    async function sendServerAction(endpoint, bodyObj) {
+      state.actionInFlight = true;
+      const errBanner = document.getElementById('error-banner');
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Painel-Acao': '1'
+          },
+          body: bodyObj ? JSON.stringify(bodyObj) : '{}'
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        errBanner.classList.add('hidden');
+        await fetchStatus();
+      } catch (err) {
+        document.getElementById('error-text').textContent =
+          err.message || 'Falha ao executar comando no servidor.';
+        errBanner.classList.remove('hidden');
+      } finally {
+        state.actionInFlight = false;
+      }
     }
 
     async function fetchStatus() {
@@ -839,6 +967,34 @@
 
     document.getElementById('btn-refresh').addEventListener('click', fetchStatus);
     document.getElementById('btn-retry').addEventListener('click', fetchStatus);
+
+    document.getElementById('btn-power').addEventListener('click', () => {
+      if (state.controlState === 'running') {
+        const bar = document.getElementById('confirm-stop-bar');
+        bar.classList.remove('hidden');
+        document.getElementById('btn-confirm-stop').focus();
+        return;
+      }
+      if (state.controlState === 'stopped') {
+        const select = document.getElementById('profile-select');
+        const profileId = !select.classList.contains('hidden') ? select.value : undefined;
+        state.controlState = 'starting';
+        updateControlUI({ state: 'starting', profiles: [] });
+        sendServerAction('/api/server/start', profileId ? { profileId } : {});
+      }
+    });
+
+    document.getElementById('btn-cancel-stop').addEventListener('click', () => {
+      document.getElementById('confirm-stop-bar').classList.add('hidden');
+      document.getElementById('btn-power').focus();
+    });
+
+    document.getElementById('btn-confirm-stop').addEventListener('click', () => {
+      document.getElementById('confirm-stop-bar').classList.add('hidden');
+      state.controlState = 'stopping';
+      updateControlUI({ state: 'stopping', profiles: [] });
+      sendServerAction('/api/server/stop', {});
+    });
 
     fetchStatus();
     resetPolling();
