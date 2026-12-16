@@ -522,7 +522,7 @@
         </span>
       </div>
       <div class="controls">
-        <select id="profile-select" class="select-profile hidden" aria-label="Perfil do modelo"></select>
+        <select id="profile-select" class="select-profile" aria-label="Perfil do modelo"></select>
         <button type="button" id="btn-power" class="btn-power start">Ligar servidor</button>
         <div class="segmented" role="group" aria-label="Filtro de período">
           <button type="button" data-period="24h" aria-pressed="true">24h</button>
@@ -893,36 +893,54 @@
         if (profiles.some((p) => p.id === currentVal)) {
           select.value = currentVal;
         }
+        const selected = profiles.find((p) => p.id === select.value) || profiles[0];
         select.disabled = state.controlState !== 'stopped' || state.actionInFlight;
         select.classList.remove('hidden');
+
+        const selectedLabel = escapeHtml(selected.label || selected.id);
+        if (state.controlState === 'starting') {
+          btn.textContent = `Ligando ${selectedLabel}...`;
+          btn.className = 'btn-power start';
+          btn.disabled = true;
+          confirmBar.classList.add('hidden');
+        } else if (state.controlState === 'stopping') {
+          btn.textContent = 'Desligando...';
+          btn.className = 'btn-power stop';
+          btn.disabled = true;
+          confirmBar.classList.add('hidden');
+        } else if (state.controlState === 'running') {
+          btn.textContent = `Desligar ${selectedLabel}`;
+          btn.className = 'btn-power stop';
+          btn.disabled = state.actionInFlight;
+        } else {
+          btn.textContent = `Ligar ${selectedLabel}`;
+          btn.className = 'btn-power start';
+          btn.disabled = state.actionInFlight;
+          confirmBar.classList.add('hidden');
+        }
       } else {
         select.classList.add('hidden');
-      }
-
-      if (state.controlState === 'starting') {
-        btn.textContent = 'Ligando...';
-        btn.className = 'btn-power start';
-        btn.disabled = true;
-        confirmBar.classList.add('hidden');
-      } else if (state.controlState === 'stopping') {
-        btn.textContent = 'Desligando...';
-        btn.className = 'btn-power stop';
-        btn.disabled = true;
-        confirmBar.classList.add('hidden');
-      } else if (state.controlState === 'running') {
-        btn.textContent = 'Desligar servidor';
-        btn.className = 'btn-power stop';
-        btn.disabled = state.actionInFlight;
-      } else if (profiles.length === 0) {
-        btn.textContent = 'Nenhum modelo detectado';
-        btn.className = 'btn-power start';
-        btn.disabled = true;
-        confirmBar.classList.add('hidden');
-      } else {
-        btn.textContent = 'Ligar servidor';
-        btn.className = 'btn-power start';
-        btn.disabled = state.actionInFlight;
-        confirmBar.classList.add('hidden');
+        select.innerHTML = '';
+        if (state.controlState === 'starting') {
+          btn.textContent = 'Ligando...';
+          btn.className = 'btn-power start';
+          btn.disabled = true;
+          confirmBar.classList.add('hidden');
+        } else if (state.controlState === 'stopping') {
+          btn.textContent = 'Desligando...';
+          btn.className = 'btn-power stop';
+          btn.disabled = true;
+          confirmBar.classList.add('hidden');
+        } else if (state.controlState === 'running') {
+          btn.textContent = 'Desligar servidor';
+          btn.className = 'btn-power stop';
+          btn.disabled = state.actionInFlight;
+        } else {
+          btn.textContent = 'Nenhum modelo detectado';
+          btn.className = 'btn-power start';
+          btn.disabled = true;
+          confirmBar.classList.add('hidden');
+        }
       }
 
       if (control.lastError) {
@@ -1006,6 +1024,13 @@
 
     document.getElementById('btn-refresh').addEventListener('click', fetchStatus);
     document.getElementById('btn-retry').addEventListener('click', fetchStatus);
+    document.getElementById('profile-select').addEventListener('change', () => {
+      updateControlUI({
+        state: state.controlState,
+        profiles: state.profiles,
+        lastError: state.lastError
+      });
+    });
 
     document.getElementById('btn-power').addEventListener('click', () => {
       if (state.controlState === 'running') {
