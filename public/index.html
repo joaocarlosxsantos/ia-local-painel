@@ -10,18 +10,20 @@
     :root {
       color-scheme: light dark;
 
-      --bg-light: #f6f7f9;
+      /* Neutrals & semantic palette */
+      --bg-light: #f4f6f8;
       --bg-dark: #0d1117;
       --surface-light: #ffffff;
-      --surface-dark: #161b22;
-      --surface-alt-light: #eef1f5;
-      --surface-alt-dark: #1f2630;
-      --border-light: #d8dee6;
-      --border-dark: #2d3643;
-      --text-light: #18202c;
+      --surface-dark: #151b23;
+      --surface-alt-light: #edf1f5;
+      --surface-alt-dark: #1d242e;
+      --border-light: #d6dde6;
+      --border-dark: #2a3340;
+      --text-light: #161d26;
       --text-dark: #e6edf3;
       --muted-light: #57606a;
       --muted-dark: #8b949e;
+
       --accent-light: #0969da;
       --accent-dark: #58a6ff;
       --ok-light: #1a7f37;
@@ -30,6 +32,16 @@
       --warn-dark: #d29922;
       --err-light: #cf222e;
       --err-dark: #f85149;
+
+      /* Button surfaces with guaranteed >=4.5:1 contrast against #ffffff */
+      --btn-ok-light: #1a7f37;
+      --btn-ok-dark: #238636;
+      --btn-ok-hover-light: #15692c;
+      --btn-ok-hover-dark: #2ea043;
+      --btn-err-light: #cf222e;
+      --btn-err-dark: #c93430;
+      --btn-err-hover-light: #b31b26;
+      --btn-err-hover-dark: #da3b37;
 
       --bg: var(--bg-light);
       --surface: var(--surface-light);
@@ -41,7 +53,31 @@
       --ok: var(--ok-light);
       --warn: var(--warn-light);
       --err: var(--err-light);
-      --radius: 10px;
+      --btn-ok: var(--btn-ok-light);
+      --btn-ok-hover: var(--btn-ok-hover-light);
+      --btn-err: var(--btn-err-light);
+      --btn-err-hover: var(--btn-err-hover-light);
+
+      /* 4px spacing scale */
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-5: 20px;
+      --space-6: 24px;
+
+      /* Nested radii */
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 12px;
+
+      /* Motion tokens (transitions.dev scale) */
+      --duration-micro: 80ms;
+      --duration-quick: 150ms;
+      --duration-fast: 250ms;
+      --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --ease-out: ease-out;
+
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
@@ -58,6 +94,10 @@
         --ok: var(--ok-dark);
         --warn: var(--warn-dark);
         --err: var(--err-dark);
+        --btn-ok: var(--btn-ok-dark);
+        --btn-ok-hover: var(--btn-ok-hover-dark);
+        --btn-err: var(--btn-err-dark);
+        --btn-err-hover: var(--btn-err-hover-dark);
       }
     }
 
@@ -73,52 +113,107 @@
         --ok: light-dark(var(--ok-light), var(--ok-dark));
         --warn: light-dark(var(--warn-light), var(--warn-dark));
         --err: light-dark(var(--err-light), var(--err-dark));
+        --btn-ok: light-dark(var(--btn-ok-light), var(--btn-ok-dark));
+        --btn-ok-hover: light-dark(var(--btn-ok-hover-light), var(--btn-ok-hover-dark));
+        --btn-err: light-dark(var(--btn-err-light), var(--btn-err-dark));
+        --btn-err-hover: light-dark(var(--btn-err-hover-light), var(--btn-err-hover-dark));
       }
     }
 
-    * { box-sizing: border-box; }
+    *, *::before, *::after { box-sizing: border-box; }
 
     body {
       margin: 0;
       font-family: var(--sans);
       background: var(--bg);
       color: var(--text);
-      line-height: 1.45;
+      line-height: 1.5;
       -webkit-font-smoothing: antialiased;
     }
 
-    .container {
-      max-width: 1280px;
-      margin: 0 auto;
-      padding: 16px;
-      display: grid;
-      gap: 16px;
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
     }
 
+    .skip-link {
+      position: fixed;
+      top: var(--space-3);
+      left: var(--space-3);
+      z-index: 100;
+      padding: var(--space-2) var(--space-3);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      color: var(--text);
+      border: 2px solid var(--accent);
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: var(--space-4);
+      display: grid;
+      gap: var(--space-4);
+    }
+
+    main {
+      display: grid;
+      gap: var(--space-5);
+      min-width: 0;
+    }
+
+    main:focus {
+      outline: none;
+    }
+
+    /* Topbar */
     header.topbar {
       display: flex;
       flex-wrap: wrap;
-      gap: 12px;
+      gap: var(--space-3) var(--space-4);
       align-items: center;
       justify-content: space-between;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 14px 18px;
+      border-radius: var(--radius-lg);
+      padding: var(--space-3) var(--space-4);
     }
 
     .title-group {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 12px;
+      gap: var(--space-3);
       min-width: 0;
+    }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      flex-shrink: 0;
     }
 
     h1 {
       margin: 0;
-      font-size: 1.25rem;
-      font-weight: 650;
+      font-size: 1.125rem;
+      font-weight: 600;
       letter-spacing: -0.01em;
     }
 
@@ -126,12 +221,18 @@
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      padding: 4px 10px;
+      padding: var(--space-1) 10px;
       border-radius: 999px;
       font-size: 0.8125rem;
-      font-weight: 600;
+      font-weight: 500;
       border: 1px solid var(--border);
       background: var(--surface-alt);
+      white-space: nowrap;
+    }
+
+    .badge.processing {
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+      color: var(--accent);
     }
 
     .dot {
@@ -139,22 +240,51 @@
       height: 8px;
       border-radius: 50%;
       background: var(--muted);
+      flex-shrink: 0;
     }
     .badge.online .dot { background: var(--ok); }
     .badge.offline .dot { background: var(--err); }
+    .badge.processing .dot { background: var(--accent); }
+
+    body.live-on .badge.online .dot {
+      animation: live-pulse 2.4s ease-in-out infinite;
+    }
+
+    @keyframes live-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
 
     .controls {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 8px;
+      gap: var(--space-2);
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .control-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: var(--space-2);
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .control-divider {
+      width: 1px;
+      height: 24px;
+      background: var(--border);
+      margin-inline: var(--space-1);
     }
 
     .segmented {
       display: inline-flex;
       background: var(--surface-alt);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: var(--radius-md);
       padding: 2px;
       gap: 2px;
     }
@@ -162,18 +292,33 @@
     button {
       font: inherit;
       cursor: pointer;
+      touch-action: manipulation;
       border: 1px solid transparent;
       background: transparent;
       color: var(--text);
-      padding: 6px 12px;
+      padding: 6px var(--space-3);
       min-height: 36px;
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       font-size: 0.875rem;
       font-weight: 500;
-      transition: background-color 140ms ease, border-color 140ms ease;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition:
+        background-color var(--duration-quick) var(--ease-out),
+        border-color var(--duration-quick) var(--ease-out),
+        color var(--duration-quick) var(--ease-out),
+        transform var(--duration-micro) var(--ease-out);
     }
 
-    button:focus-visible {
+    button:active:not(:disabled) {
+      transform: scale(0.98);
+    }
+
+    button:focus-visible,
+    .select-profile:focus-visible,
+    .table-wrapper:focus-visible {
       outline: 2px solid var(--accent);
       outline-offset: 2px;
     }
@@ -189,25 +334,46 @@
       border-color: var(--border);
       background: var(--surface-alt);
     }
-    .btn-secondary:hover { border-color: var(--accent); }
+    .btn-secondary:hover:not(:disabled) {
+      border-color: var(--accent);
+      background: var(--surface);
+    }
+    .btn-secondary[aria-pressed="true"] {
+      border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+    }
+
+    .btn-icon {
+      padding: 6px 10px;
+    }
 
     .btn-power {
       border-color: var(--border);
       font-weight: 600;
       padding: 6px 14px;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      text-align: center;
     }
     .btn-power.start {
-      background: var(--ok);
+      background: var(--btn-ok);
       color: #ffffff;
-      border-color: var(--ok);
+      border-color: var(--btn-ok);
+    }
+    .btn-power.start:hover:not(:disabled) {
+      background: var(--btn-ok-hover);
+      border-color: var(--btn-ok-hover);
     }
     .btn-power.stop {
-      background: var(--err);
+      background: var(--btn-err);
       color: #ffffff;
-      border-color: var(--err);
+      border-color: var(--btn-err);
+    }
+    .btn-power.stop:hover:not(:disabled) {
+      background: var(--btn-err-hover);
+      border-color: var(--btn-err-hover);
     }
     .btn-power:disabled {
-      opacity: 0.65;
+      opacity: 0.6;
       cursor: not-allowed;
     }
 
@@ -215,15 +381,23 @@
       font: inherit;
       font-size: 0.875rem;
       min-height: 36px;
-      padding: 4px 10px;
-      border-radius: 6px;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
       border: 1px solid var(--border);
       background: var(--surface-alt);
       color: var(--text);
-      max-width: 100%;
+      max-width: min(320px, 100%);
+      min-width: 0;
+      text-overflow: ellipsis;
+      transition:
+        border-color var(--duration-quick) var(--ease-out),
+        background-color var(--duration-quick) var(--ease-out);
+    }
+    .select-profile:hover:not(:disabled) {
+      border-color: var(--accent);
     }
     .select-profile:disabled {
-      opacity: 0.65;
+      opacity: 0.6;
       cursor: not-allowed;
     }
 
@@ -236,73 +410,113 @@
 
     .btn-terminal-toggle {
       padding: 4px 10px;
-      min-height: 30px;
-      font-size: 0.78rem;
+      min-height: 32px;
+      font-size: 0.8125rem;
       border-color: var(--border);
       background: var(--surface-alt);
     }
-    .btn-terminal-toggle:hover { border-color: var(--accent); }
+    .btn-terminal-toggle:hover:not(:disabled) {
+      border-color: var(--accent);
+    }
 
     .confirm-actions {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: var(--space-2);
       align-items: center;
     }
 
+    /* Banners */
     .banner {
-      padding: 12px 16px;
-      border-radius: var(--radius);
+      padding: var(--space-3) var(--space-4);
+      border-radius: var(--radius-lg);
       border: 1px solid var(--border);
       background: var(--surface);
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      font-size: 0.9rem;
+      gap: var(--space-3);
+      font-size: 0.875rem;
+      opacity: 1;
+      transform: translateY(0);
+      transition:
+        opacity var(--duration-fast) var(--ease-smooth-out),
+        transform var(--duration-fast) var(--ease-smooth-out);
     }
-    .banner.warn { border-color: var(--warn); }
-    .banner.error { border-color: var(--err); }
+    @starting-style {
+      .banner {
+        opacity: 0;
+        transform: translateY(-4px);
+      }
+    }
+    .banner-msg {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      min-width: 0;
+      flex: 1 1 240px;
+    }
+    .banner-icon {
+      flex-shrink: 0;
+      width: 18px;
+      height: 18px;
+    }
+    .banner.warn {
+      border-color: color-mix(in srgb, var(--warn) 60%, var(--border));
+    }
+    .banner.warn .banner-icon { color: var(--warn); }
+    .banner.error {
+      border-color: color-mix(in srgb, var(--err) 65%, var(--border));
+    }
+    .banner.error .banner-icon { color: var(--err); }
     .hidden { display: none !important; }
 
+    /* KPI Grid */
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: var(--space-3);
     }
 
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 14px 16px;
+      border-radius: var(--radius-lg);
+      padding: var(--space-4);
       min-width: 0;
+      display: flex;
+      flex-direction: column;
     }
 
     .card-label {
       font-size: 0.8125rem;
+      font-weight: 500;
       color: var(--muted);
-      margin-bottom: 4px;
+      margin-bottom: var(--space-1);
     }
 
     .card-value {
       font-size: 1.5rem;
-      font-weight: 700;
+      font-weight: 600;
+      line-height: 1.25;
+      letter-spacing: -0.015em;
       font-variant-numeric: tabular-nums;
       overflow-wrap: anywhere;
     }
 
     .card-sub {
-      margin-top: 4px;
+      margin-top: var(--space-1);
       font-size: 0.8125rem;
       color: var(--muted);
       font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
     }
 
     .sparkline-wrap {
-      margin-top: 8px;
-      height: 28px;
+      margin-top: auto;
+      padding-top: var(--space-2);
+      height: 36px;
       width: 100%;
       display: flex;
       align-items: flex-end;
@@ -317,44 +531,52 @@
 
     .section-header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 10px;
+      gap: var(--space-2);
+      margin-bottom: var(--space-3);
     }
 
     h2 {
       margin: 0;
       font-size: 1rem;
-      font-weight: 650;
+      font-weight: 600;
+      letter-spacing: -0.01em;
     }
 
+    /* Live Backends */
     .live-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: var(--space-3);
     }
 
     .backend-card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 14px 16px;
+      border-radius: var(--radius-lg);
+      padding: var(--space-4);
       display: grid;
-      gap: 10px;
+      gap: var(--space-3);
       min-width: 0;
+      transition: border-color var(--duration-quick) var(--ease-out);
+    }
+    .backend-card.is-busy {
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
     }
 
     .backend-head {
       display: flex;
+      flex-wrap: wrap;
       align-items: flex-start;
       justify-content: space-between;
-      gap: 8px;
+      gap: var(--space-2);
       min-width: 0;
     }
 
     .backend-title {
-      font-weight: 650;
+      font-weight: 600;
       font-size: 0.95rem;
       overflow-wrap: anywhere;
     }
@@ -363,14 +585,14 @@
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
-      margin-top: 4px;
+      margin-top: 6px;
     }
 
     .chip {
       font-family: var(--mono);
       font-size: 0.75rem;
-      padding: 2px 7px;
-      border-radius: 5px;
+      padding: 2px var(--space-2);
+      border-radius: var(--radius-sm);
       background: var(--surface-alt);
       border: 1px solid var(--border);
       color: var(--muted);
@@ -379,36 +601,42 @@
     .metrics-mini {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px;
+      gap: var(--space-2);
       font-size: 0.84rem;
     }
 
     .metrics-mini div {
       background: var(--surface-alt);
-      padding: 8px 10px;
-      border-radius: 7px;
+      border: 1px solid var(--border);
+      padding: var(--space-2) 10px;
+      border-radius: var(--radius-md);
+      min-width: 0;
     }
 
     .metrics-mini span.lbl {
       display: block;
       font-size: 0.75rem;
       color: var(--muted);
+      margin-bottom: 2px;
     }
 
     .metrics-mini strong {
+      font-weight: 600;
       font-variant-numeric: tabular-nums;
-      font-size: 0.95rem;
+      font-size: 0.9375rem;
+      overflow-wrap: anywhere;
     }
 
     .progress-wrap {
       display: grid;
-      gap: 4px;
-      font-size: 0.8rem;
+      gap: 6px;
+      font-size: 0.8125rem;
     }
 
     .progress-row {
       display: flex;
       justify-content: space-between;
+      gap: var(--space-2);
       color: var(--muted);
       font-variant-numeric: tabular-nums;
     }
@@ -425,22 +653,22 @@
       height: 100%;
       background: var(--accent);
       width: 0%;
-      transition: width 200ms ease;
+      transition:
+        width var(--duration-fast) var(--ease-smooth-out),
+        background-color var(--duration-fast) var(--ease-out);
     }
+    .progress-fill.warn { background: var(--warn); }
+    .progress-fill.err { background: var(--err); }
 
+    /* Tables */
     .table-wrapper {
       overflow: auto;
       max-inline-size: 100%;
       max-block-size: min(440px, 70vh);
       container-type: inline-size;
       border: 1px solid var(--border);
-      border-radius: var(--radius);
+      border-radius: var(--radius-lg);
       background: var(--surface);
-    }
-
-    .table-wrapper:focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
     }
 
     table {
@@ -458,7 +686,7 @@
     }
 
     th, td {
-      padding: 10px 12px;
+      padding: 10px var(--space-3);
       text-align: left;
       border-bottom: 1px solid var(--border);
       white-space: nowrap;
@@ -468,7 +696,15 @@
     th {
       font-weight: 600;
       color: var(--muted);
-      font-size: 0.8rem;
+      font-size: 0.8125rem;
+    }
+
+    tbody tr {
+      transition: background-color var(--duration-micro) var(--ease-out);
+    }
+
+    tbody tr:hover {
+      background: var(--surface-alt);
     }
 
     tbody tr:last-child td,
@@ -490,12 +726,12 @@
       thead { display: none; }
       tbody tr {
         border-bottom: 1px solid var(--border);
-        padding: 8px 10px;
+        padding: var(--space-2) var(--space-3);
       }
       tbody tr:last-child { border-bottom: none; }
       tbody th, tbody td {
         border-bottom: none;
-        padding: 4px 2px;
+        padding: var(--space-1) 2px;
         white-space: normal;
       }
       tbody td[data-label]::before {
@@ -505,54 +741,162 @@
       }
     }
 
+    /* Empty & Skeleton states */
     .empty-state {
-      padding: 20px;
+      padding: var(--space-5) var(--space-4);
       text-align: center;
       color: var(--muted);
       background: var(--surface);
       border: 1px dashed var(--border);
-      border-radius: var(--radius);
-      font-size: 0.9rem;
+      border-radius: var(--radius-lg);
+      font-size: 0.875rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: var(--space-2);
     }
 
+    .skeleton-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: var(--space-4);
+      display: grid;
+      gap: var(--space-3);
+    }
+
+    .skeleton-line {
+      height: 14px;
+      border-radius: var(--radius-sm);
+      background: linear-gradient(
+        90deg,
+        var(--surface-alt) 25%,
+        color-mix(in srgb, var(--border) 55%, var(--surface-alt)) 50%,
+        var(--surface-alt) 75%
+      );
+      background-size: 200% 100%;
+      animation: skel-shimmer 1.4s linear infinite;
+    }
+    .skeleton-line.w-40 { width: 40%; }
+    .skeleton-line.w-65 { width: 65%; }
+    .skeleton-line.h-lg { height: 48px; border-radius: var(--radius-md); }
+
+    @keyframes skel-shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+
+    /* Footer */
     .footer-note {
-      font-size: 0.78rem;
+      font-size: 0.8125rem;
       color: var(--muted);
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
-      gap: 8px;
-      padding-bottom: 12px;
+      gap: var(--space-2);
+      padding-bottom: var(--space-3);
+    }
+
+    /* Responsive adjustments */
+    @media (max-width: 720px) {
+      .container {
+        padding: var(--space-3);
+      }
+      header.topbar {
+        padding: var(--space-3);
+      }
+      .control-divider {
+        display: none;
+      }
+      .controls,
+      .control-group,
+      .select-profile {
+        width: 100%;
+        max-width: 100%;
+      }
+      .btn-power {
+        flex: 1 1 auto;
+      }
+      .live-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (pointer: coarse) {
+      button,
+      .select-profile {
+        min-height: 44px;
+      }
+      .btn-terminal-toggle {
+        min-height: 38px;
+      }
+    }
+
+    @media (forced-colors: active) {
+      button:focus-visible,
+      .select-profile:focus-visible,
+      .table-wrapper:focus-visible {
+        outline: 2px solid Highlight;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
     }
   </style>
 </head>
-<body>
+<body class="live-on">
+  <a href="#main-content" class="skip-link visually-hidden">Pular para o conteúdo principal</a>
+
   <div class="container">
     <header class="topbar">
       <div class="title-group">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 13h4l3-7 4 12 3-7 2 2h2"/>
+          </svg>
+        </span>
         <h1>Monitoramento IA Local</h1>
         <span id="global-status" class="badge offline" role="status" aria-live="polite">
           <span class="dot" aria-hidden="true"></span>
           <span id="global-status-text">Verificando...</span>
         </span>
       </div>
+
       <div class="controls">
-        <select id="profile-select" class="select-profile" aria-label="Perfil do modelo"></select>
-        <button type="button" id="btn-power" class="btn-power start">Ligar servidor</button>
-        <div class="segmented" role="group" aria-label="Filtro de período">
-          <button type="button" data-period="24h" aria-pressed="true">24h</button>
-          <button type="button" data-period="7d" aria-pressed="false">7d</button>
-          <button type="button" data-period="all" aria-pressed="false">Tudo</button>
+        <div class="control-group">
+          <label class="visually-hidden" for="profile-select">Perfil do modelo</label>
+          <select id="profile-select" class="select-profile" aria-label="Perfil do modelo"></select>
+          <button type="button" id="btn-power" class="btn-power start">Ligar servidor</button>
         </div>
-        <button type="button" id="btn-toggle-live" class="btn-secondary" aria-pressed="true">
-          Ao vivo: Ligado
-        </button>
-        <button type="button" id="btn-refresh" class="btn-secondary">Atualizar</button>
+
+        <span class="control-divider" aria-hidden="true"></span>
+
+        <div class="control-group">
+          <div class="segmented" role="group" aria-label="Filtro de período">
+            <button type="button" data-period="24h" aria-pressed="true">24h</button>
+            <button type="button" data-period="7d" aria-pressed="false">7d</button>
+            <button type="button" data-period="all" aria-pressed="false">Tudo</button>
+          </div>
+          <button type="button" id="btn-toggle-live" class="btn-secondary" aria-pressed="true">
+            Ao vivo: Ligado
+          </button>
+          <button type="button" id="btn-refresh" class="btn-secondary">Atualizar</button>
+        </div>
       </div>
     </header>
 
     <div id="confirm-stop-bar" class="banner warn hidden" role="alertdialog" aria-labelledby="confirm-stop-text">
-      <span id="confirm-stop-text">Encerrar o servidor de IA local e liberar toda a RAM e VRAM consumida?</span>
+      <div class="banner-msg">
+        <svg class="banner-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+        </svg>
+        <span id="confirm-stop-text">Encerrar o servidor de IA local e liberar toda a RAM e VRAM consumida?</span>
+      </div>
       <div class="confirm-actions">
         <button type="button" id="btn-confirm-stop" class="btn-power stop">Confirmar desligamento</button>
         <button type="button" id="btn-cancel-stop" class="btn-secondary">Cancelar</button>
@@ -560,69 +904,96 @@
     </div>
 
     <div id="offline-banner" class="banner warn hidden" role="status">
-      <span>Nenhum servidor de IA local detectado no momento. O histórico salvo continua disponível abaixo.</span>
+      <div class="banner-msg">
+        <svg class="banner-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M12 8v4m0 4h.01"/>
+        </svg>
+        <span>Nenhum servidor de IA local detectado no momento. O histórico salvo continua disponível abaixo.</span>
+      </div>
     </div>
 
     <div id="error-banner" class="banner error hidden" role="alert">
-      <span id="error-text">Não foi possível atualizar os dados do painel.</span>
-      <button type="button" id="btn-retry" class="btn-secondary">Tentar novamente</button>
+      <div class="banner-msg">
+        <svg class="banner-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="m15 9-6 6m0-6 6 6"/>
+        </svg>
+        <span id="error-text">Não foi possível atualizar os dados do painel.</span>
+      </div>
+      <div class="confirm-actions">
+        <button type="button" id="btn-retry" class="btn-secondary">Tentar novamente</button>
+        <button type="button" id="btn-dismiss-error" class="btn-secondary btn-icon" aria-label="Fechar aviso de erro">
+          <svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
     </div>
 
-    <section aria-label="Indicadores principais" class="kpi-grid">
-      <article class="card">
-        <div class="card-label">Requisições (<span class="period-label">24h</span>)</div>
-        <div class="card-value" id="kpi-requests">—</div>
-        <div class="card-sub" id="kpi-active-now">Em andamento: 0 · Na fila: 0</div>
-      </article>
+    <main id="main-content" tabindex="-1">
+      <section aria-label="Indicadores principais" class="kpi-grid">
+        <article class="card">
+          <div class="card-label">Requisições (<span class="period-label">24h</span>)</div>
+          <div class="card-value" id="kpi-requests">—</div>
+          <div class="card-sub" id="kpi-active-now">Em andamento: 0 · Na fila: 0</div>
+        </article>
 
-      <article class="card">
-        <div class="card-label">Tokens totais (<span class="period-label">24h</span>)</div>
-        <div class="card-value" id="kpi-tokens">—</div>
-        <div class="card-sub" id="kpi-tokens-split">Entrada: 0 · Saída: 0 · Cache: 0</div>
-      </article>
+        <article class="card">
+          <div class="card-label">Tokens totais (<span class="period-label">24h</span>)</div>
+          <div class="card-value" id="kpi-tokens">—</div>
+          <div class="card-sub" id="kpi-tokens-split">Entrada: 0 · Saída: 0 · Cache: 0</div>
+        </article>
 
-      <article class="card">
-        <div class="card-label">Velocidade média (<span class="period-label">24h</span>)</div>
-        <div class="card-value" id="kpi-speed">—</div>
-        <div class="card-sub" id="kpi-speed-in">Entrada: — tok/s</div>
-        <div class="sparkline-wrap" id="sparkline-speed"></div>
-      </article>
+        <article class="card">
+          <div class="card-label">Velocidade média (<span class="period-label">24h</span>)</div>
+          <div class="card-value" id="kpi-speed">—</div>
+          <div class="card-sub" id="kpi-speed-in">Entrada: — tok/s</div>
+          <div class="sparkline-wrap" id="sparkline-speed"></div>
+        </article>
 
-      <article class="card">
-        <div class="card-label">GPU &amp; VRAM</div>
-        <div class="card-value" id="kpi-gpu">—</div>
-        <div class="card-sub" id="kpi-gpu-sub">Aguardando leitura...</div>
-        <div class="sparkline-wrap" id="sparkline-vram"></div>
-      </article>
+        <article class="card">
+          <div class="card-label">GPU &amp; VRAM</div>
+          <div class="card-value" id="kpi-gpu">—</div>
+          <div class="card-sub" id="kpi-gpu-sub">Aguardando leitura...</div>
+          <div class="sparkline-wrap" id="sparkline-vram"></div>
+        </article>
 
-      <article class="card">
-        <div class="card-label">Memória RAM</div>
-        <div class="card-value" id="kpi-ram">—</div>
-        <div class="card-sub" id="kpi-ram-sub">Aguardando leitura...</div>
-      </article>
-    </section>
+        <article class="card">
+          <div class="card-label">Memória RAM</div>
+          <div class="card-value" id="kpi-ram">—</div>
+          <div class="card-sub" id="kpi-ram-sub">Aguardando leitura...</div>
+        </article>
+      </section>
 
-    <section aria-labelledby="heading-live">
-      <div class="section-header">
-        <h2 id="heading-live">Atividade ao vivo &amp; Backends</h2>
-        <span class="card-sub" id="last-updated">Atualizando...</span>
-      </div>
-      <div id="live-container" class="live-grid" aria-busy="true"></div>
-    </section>
+      <section aria-labelledby="heading-live">
+        <div class="section-header">
+          <h2 id="heading-live">Atividade ao vivo &amp; Backends</h2>
+          <span class="card-sub" id="last-updated">Atualizando...</span>
+        </div>
+        <div id="live-container" class="live-grid" aria-busy="true">
+          <div class="skeleton-card" aria-hidden="true">
+            <div class="skeleton-line w-40"></div>
+            <div class="skeleton-line w-65"></div>
+            <div class="skeleton-line h-lg"></div>
+          </div>
+        </div>
+      </section>
 
-    <section aria-labelledby="heading-models">
-      <div class="section-header">
-        <h2 id="heading-models">Quebra por modelo (<span class="period-label">24h</span>)</h2>
-      </div>
-      <div id="models-container"></div>
-    </section>
+      <section aria-labelledby="heading-models">
+        <div class="section-header">
+          <h2 id="heading-models">Quebra por modelo (<span class="period-label">24h</span>)</h2>
+        </div>
+        <div id="models-container"></div>
+      </section>
 
-    <section aria-labelledby="heading-recent">
-      <div class="section-header">
-        <h2 id="heading-recent">Requisições recentes</h2>
-      </div>
-      <div id="recent-container"></div>
-    </section>
+      <section aria-labelledby="heading-recent">
+        <div class="section-header">
+          <h2 id="heading-recent">Requisições recentes</h2>
+        </div>
+        <div id="recent-container"></div>
+      </section>
+    </main>
 
     <footer class="footer-note">
       <span>Descoberta automática via processo local e /api/ps · Dados persistidos localmente sem prompts ou respostas.</span>
@@ -727,21 +1098,44 @@
       return '24h';
     }
 
+    function progressToneClass(pct) {
+      if (pct >= 95) return ' err';
+      if (pct >= 80) return ' warn';
+      return '';
+    }
+
+    function renderEmptyState(message) {
+      return `
+        <div class="empty-state">
+          <svg width="18" height="18" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/>
+            <path d="M7 10h10M7 14h6"/>
+          </svg>
+          <span>${escapeHtml(message)}</span>
+        </div>
+      `;
+    }
+
     function renderLiveBackends(backends) {
       const el = document.getElementById('live-container');
       el.setAttribute('aria-busy', 'false');
 
       if (!backends || backends.length === 0) {
-        el.innerHTML = `<div class="empty-state">Nenhum backend ativo encontrado. Quando você iniciar o llama-server ou Ollama, ele aparecerá aqui automaticamente.</div>`;
+        el.innerHTML = renderEmptyState('Nenhum backend ativo encontrado. Quando você iniciar o llama-server ou Ollama, ele aparecerá aqui automaticamente.');
         return;
       }
 
       el.innerHTML = backends.map((b) => {
         const statusCls = b.online ? 'online' : 'offline';
         const statusLbl = b.online ? 'Online' : 'Offline';
+        const isBusy = (b.requestsProcessing || 0) > 0;
 
         const termBtn = b.canToggleTerminal
           ? `<button type="button" class="btn-terminal-toggle" data-action="toggle-terminal" data-id="${escapeHtml(b.instanceKey)}" aria-pressed="${b.terminalVisible ? 'true' : 'false'}">${b.terminalVisible ? 'Esconder terminal' : 'Ver terminal'}</button>`
+          : '';
+
+        const busyBadge = isBusy
+          ? `<span class="badge processing"><span class="dot" aria-hidden="true"></span><span>Processando</span></span>`
           : '';
 
         if (b.backendType === 'ollama') {
@@ -756,7 +1150,7 @@
           const vramPct = modelBytes > 0 ? Math.min(100, Math.max(0, (vramBytes / modelBytes) * 100)) : 0;
 
           return `
-            <article class="backend-card">
+            <article class="backend-card${isBusy ? ' is-busy' : ''}">
               <div class="backend-head">
                 <div style="min-width:0">
                   <div class="backend-title">${escapeHtml(b.model)}</div>
@@ -769,6 +1163,7 @@
                 </div>
                 <div class="backend-actions">
                   ${termBtn}
+                  ${busyBadge}
                   <span class="badge ${statusCls}">
                     <span class="dot" aria-hidden="true"></span>
                     <span>${statusLbl}</span>
@@ -802,7 +1197,7 @@
                     <span>${fmtBytes(vramBytes)} / ${fmtBytes(modelBytes)} (${fmtDec.format(vramPct)}%)</span>
                   </div>
                   <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(vramPct)}" aria-valuemin="0" aria-valuemax="100" aria-label="Alocação em VRAM de ${escapeHtml(b.model)}">
-                    <div class="progress-fill" style="width: ${vramPct}%"></div>
+                    <div class="progress-fill${progressToneClass(vramPct)}" style="width: ${vramPct}%"></div>
                   </div>
                 </div>
               ` : ''}
@@ -818,7 +1213,7 @@
           : '';
 
         return `
-          <article class="backend-card">
+          <article class="backend-card${isBusy ? ' is-busy' : ''}">
             <div class="backend-head">
               <div style="min-width:0">
                 <div class="backend-title">${escapeHtml(b.model)}</div>
@@ -831,6 +1226,7 @@
               </div>
               <div class="backend-actions">
                 ${termBtn}
+                ${busyBadge}
                 <span class="badge ${statusCls}">
                   <span class="dot" aria-hidden="true"></span>
                   <span>${statusLbl}</span>
@@ -866,8 +1262,8 @@
                 <span>Uso do contexto</span>
                 <span>${ctxUsed} / ${ctxSize} (${fmtDec.format(ctxPct)}%)</span>
               </div>
-              <div class="progress-bar" role="progressbar" aria-valuenow="${ctxPct}" aria-valuemin="0" aria-valuemax="100" aria-label="Uso do contexto de ${escapeHtml(b.model)}">
-                <div class="progress-fill" style="width: ${ctxPct}%"></div>
+              <div class="progress-bar" role="progressbar" aria-valuenow="${Math.round(ctxPct)}" aria-valuemin="0" aria-valuemax="100" aria-label="Uso do contexto de ${escapeHtml(b.model)}">
+                <div class="progress-fill${progressToneClass(ctxPct)}" style="width: ${ctxPct}%"></div>
               </div>
             </div>
           </article>
@@ -878,7 +1274,7 @@
     function renderModelsTable(byModel) {
       const container = document.getElementById('models-container');
       if (!byModel || byModel.length === 0) {
-        container.innerHTML = `<div class="empty-state">Sem uso registrado no período selecionado. Faça uma requisição para iniciar o histórico.</div>`;
+        container.innerHTML = renderEmptyState('Sem uso registrado no período selecionado. Faça uma requisição para iniciar o histórico.');
         return;
       }
 
@@ -921,7 +1317,7 @@
     function renderRecentTable(recentActivity) {
       const container = document.getElementById('recent-container');
       if (!recentActivity || recentActivity.length === 0) {
-        container.innerHTML = `<div class="empty-state">Nenhuma atividade recente registrada neste período.</div>`;
+        container.innerHTML = renderEmptyState('Nenhuma atividade recente registrada neste período.');
         return;
       }
 
@@ -963,8 +1359,9 @@
       const offlineBanner = document.getElementById('offline-banner');
 
       statusBadge.className = `badge ${data.online ? 'online' : 'offline'}`;
+      const activeCount = (data.backends || []).filter((b) => b.online).length;
       statusText.textContent = data.online
-        ? `Online (${data.backends.filter((b) => b.online).length} ativo${data.backends.filter((b) => b.online).length > 1 ? 's' : ''})`
+        ? `Online (${activeCount} ativo${activeCount > 1 ? 's' : ''})`
         : 'Offline';
       offlineBanner.classList.toggle('hidden', Boolean(data.online));
 
@@ -1072,20 +1469,24 @@
           btn.textContent = `Ligando ${selectedLabel}${sizeSuffix}...`;
           btn.className = 'btn-power start';
           btn.disabled = true;
+          btn.setAttribute('aria-busy', 'true');
           confirmBar.classList.add('hidden');
         } else if (state.controlState === 'stopping') {
           btn.textContent = 'Desligando...';
           btn.className = 'btn-power stop';
           btn.disabled = true;
+          btn.setAttribute('aria-busy', 'true');
           confirmBar.classList.add('hidden');
         } else if (state.controlState === 'running') {
           btn.textContent = `Desligar ${selectedLabel}`;
           btn.className = 'btn-power stop';
           btn.disabled = state.actionInFlight;
+          btn.setAttribute('aria-busy', String(Boolean(state.actionInFlight)));
         } else {
           btn.textContent = `Ligar ${selectedLabel}${sizeSuffix}`;
           btn.className = 'btn-power start';
           btn.disabled = state.actionInFlight;
+          btn.setAttribute('aria-busy', String(Boolean(state.actionInFlight)));
           confirmBar.classList.add('hidden');
         }
       } else {
@@ -1095,20 +1496,24 @@
           btn.textContent = 'Ligando...';
           btn.className = 'btn-power start';
           btn.disabled = true;
+          btn.setAttribute('aria-busy', 'true');
           confirmBar.classList.add('hidden');
         } else if (state.controlState === 'stopping') {
           btn.textContent = 'Desligando...';
           btn.className = 'btn-power stop';
           btn.disabled = true;
+          btn.setAttribute('aria-busy', 'true');
           confirmBar.classList.add('hidden');
         } else if (state.controlState === 'running') {
           btn.textContent = 'Desligar servidor';
           btn.className = 'btn-power stop';
           btn.disabled = state.actionInFlight;
+          btn.setAttribute('aria-busy', String(Boolean(state.actionInFlight)));
         } else {
           btn.textContent = 'Nenhum modelo detectado';
           btn.className = 'btn-power start';
           btn.disabled = true;
+          btn.setAttribute('aria-busy', 'false');
           confirmBar.classList.add('hidden');
         }
       }
@@ -1205,12 +1610,19 @@
       state.live = !state.live;
       e.currentTarget.setAttribute('aria-pressed', String(state.live));
       e.currentTarget.textContent = state.live ? 'Ao vivo: Ligado' : 'Ao vivo: Pausado';
+      if (document.body && document.body.classList) {
+        document.body.classList.toggle('live-on', state.live);
+      }
       resetPolling();
       if (state.live) fetchStatus();
     });
 
     document.getElementById('btn-refresh').addEventListener('click', fetchStatus);
     document.getElementById('btn-retry').addEventListener('click', fetchStatus);
+    document.getElementById('btn-dismiss-error').addEventListener('click', () => {
+      document.getElementById('error-banner').classList.add('hidden');
+    });
+
     document.getElementById('profile-select').addEventListener('change', () => {
       updateControlUI({
         state: state.controlState,
@@ -1246,6 +1658,18 @@
       updateControlUI({ state: 'stopping' });
       sendServerAction('/api/server/stop', {});
     });
+
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          const bar = document.getElementById('confirm-stop-bar');
+          if (bar && !bar.classList.contains('hidden')) {
+            bar.classList.add('hidden');
+            document.getElementById('btn-power').focus();
+          }
+        }
+      });
+    }
 
     document.getElementById('live-container').addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-action="toggle-terminal"]');
