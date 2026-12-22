@@ -12,14 +12,14 @@ Tudo roda apenas em `127.0.0.1` — nada sai da sua máquina. Não grava prompts
 - [Requisitos](#requisitos)
 - [Começando em 1 minuto](#começando-em-1-minuto)
 - [Como usar: ligar / desligar um modelo](#como-usar-ligar--desligar-um-modelo)
-- [Auto-detecção de modelos instalados](#auto-detecao-de-modelos-instalados)
-- [Configuração opcional (config.json)](#configuracao-opcional-configjson)
-- [Início automático com o Windows](#inicio-automatico-com-o-windows)
-- [Segurança e privacidade](#seguranca-e-privacidade)
+- [Auto-detecção de modelos instalados](#auto-detecção-de-modelos-instalados)
+- [Configuração opcional (config.json)](#configuração-opcional-configjson)
+- [Início automático com o Windows](#início-automático-com-o-windows)
+- [Segurança e privacidade](#segurança-e-privacidade)
 - [API do painel](#api-do-painel)
 - [Testes](#testes)
-- [Desenvolvimento e contribuição](#desenvolvimento-e-contribuicao)
-- [Licenca](#licenca)
+- [Desenvolvimento e contribuição](#desenvolvimento-e-contribuição)
+- [Licença](#licença)
 
 ---
 
@@ -53,13 +53,13 @@ Tudo roda apenas em `127.0.0.1` — nada sai da sua máquina. Não grava prompts
 npm start
 ```
 
-Ou via PowerShell:
+Ou via PowerShell (aceita `-Port`, padrão `3789`):
 
 ```powershell
 .\iniciar.ps1
 ```
 
-Acesse **http://127.0.0.1:3789** no navegador.
+Também é possível definir a porta pela variável de ambiente `PORT`. Acesse **http://127.0.0.1:3789** no navegador.
 
 ---
 
@@ -72,7 +72,7 @@ O painel faz **auto-detecção** dos modelos instalados e os lista no seletor de
 3. Enquanto o modelo estiver rodando, o botão muda para **Desligar <nome do modelo>**. Clique para encerrar e liberar VRAM/RAM.
 4. Nos cards de backend controlados, use **Ver terminal / Esconder terminal** para mostrar ou ocultar a janela do console do servidor.
 
-> **Dica:** se nenhum modelo aparecer no seletor, o painel não encontrou runtimes ou modelos instalados. Veja a seção [Auto-detecção de modelos instalados](#auto-detecao-de-modelos-instalados) ou adicione um perfil manual em `config.json`.
+> **Dica:** se nenhum modelo aparecer no seletor, o painel não encontrou runtimes ou modelos instalados. Veja a seção [Auto-detecção de modelos instalados](#auto-detecção-de-modelos-instalados) ou adicione um perfil manual em `config.json`.
 
 ---
 
@@ -80,10 +80,10 @@ O painel faz **auto-detecção** dos modelos instalados e os lista no seletor de
 
 Ao iniciar, o painel varre (sem executar CLIs):
 
-- **HuggingFace / Unsloth:** `%USERPROFILE%\.cache\huggingface\hub` (pastas `models--*`, snapshots, arquivos `.gguf`, agrupando shards e ignorando `mmproj`).
-- **Ollama:** `%USERPROFILE%\.ollama\models\manifests`.
+- **HuggingFace / Unsloth:** `%USERPROFILE%\.cache\huggingface\hub` (ou `HF_HUB_CACHE` / `HF_HOME`), em pastas `models--*`, agrupando shards `.gguf` e ignorando `mmproj`/`projector`.
+- **Ollama:** `%USERPROFILE%\.ollama\models\manifests` (ou `OLLAMA_MODELS`).
 - **LM Studio:** `%USERPROFILE%\.lmstudio\models`.
-- **Pastas extras:** configuráveis em `config.json` (`extraModelDirs`) ou pela variável de ambiente `LOCAL_AI_MODEL_DIRS`.
+- **Pastas extras:** configuráveis em `config.json` (`extraModelDirs`) ou pela variável de ambiente `LOCAL_AI_MODEL_DIRS`. (Executáveis também são buscados no `PATH` e em `LLAMA_SERVER_PATH`.)
 
 Os perfis descobertos aparecem automaticamente no seletor do painel. Perfis definidos manualmente em `config.json` têm prioridade sobre os auto-detectados.
 
@@ -180,7 +180,7 @@ Todos os endpoints retornam JSON e exigem header `Host` válido (`127.0.0.1` ou 
 | `/api/server/terminal` | POST | Mostra/esconde o terminal do backend controlado (exige CSRF; body: `{ id: "instanceKey", action: "toggle\|show\|hide" }`) |
 
 Resposta de `/api/status` inclui:
-- `backends[].canToggleTerminal`: `true` apenas para backends iniciados pelo painel.
+- `backends[].canToggleTerminal` e `backends[].terminalVisible`: presentes nos backends iniciados pelo painel (visibilidade também em `control`).
 - `control.profiles[]`: lista de perfis disponíveis (`{ id, label, sizeBytes? }`) para o seletor da UI (com tamanho em GB quando disponível).
 
 ---
@@ -205,7 +205,7 @@ Para contribuir, abra um issue ou pull request no repositório.
 
 ---
 
-## Licenca
+## Licença
 
 MIT License
 
